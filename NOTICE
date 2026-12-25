@@ -13,15 +13,19 @@ re-serialised with no change of content, so that the corrections in
 `openapi.corrected.json` is generated from it.
 
 Copyright in that document, including its descriptions and examples, belongs
-to Hevy. Hevy attaches no licence to it. Both files are included for
+to Hevy. The document itself carries no licence. Hevy's developer terms, at
+https://developers.hevy.com/terms, let a developer use its documentation for an
+integration and grant no right to sublicense it. Both files are included for
 interoperability, and the MIT grant in LICENSE does not extend to them or to
 the Hevy name.
+
+This project is independent. Hevy does not make, sponsor or endorse it.
 
 Everything else in this repository is original work under the MIT licence:
 the skills, the reference documentation, the client, the checks, and the
 corrections themselves.
 
 Prose in the documentation restates facts from Hevy's document and its
-developer guides in different words and cites them. Sample payloads in the Markdown files reuse example values
-from Hevy's document, such as ids and workout titles. Its descriptions are not
-reproduced.
+developer guides in different words and cites them. Sample payloads in the
+Markdown files reuse example values from Hevy's document, such as ids and
+workout titles. Its descriptions are not reproduced.
