@@ -2,6 +2,7 @@
 
 Four routes. An exercise template is the definition of a movement, and its `id`
 is the value every workout and routine references as `exercise_template_id`.
+Notes pinned to one have [routes of their own](pinned-notes.md).
 
 ## GET /v1/exercise_templates
 
@@ -25,7 +26,8 @@ curl -s "https://api.hevyapp.com/v1/exercise_templates?pageSize=100" \
 ```
 
 **The field is `equipment` when reading** and `equipment_category` when
-creating a template. `thumbnail_url` is an image URL or `null`. Built-in ids
+creating a template. The values of `type` differ between the two as well
+([objects.md](objects.md#exercise-types)). `thumbnail_url` is an image URL or `null`. Built-in ids
 are short hex strings such as `3BC06AD3`, not the UUIDs the spec's examples show.
 
 **There is no search parameter.** Page the whole catalogue once at
@@ -78,8 +80,9 @@ curl -s -X POST "https://api.hevyapp.com/v1/exercise_templates" \
 
 Every enum value is listed in [objects.md](objects.md#enums). A value outside
 those lists is a `400`, and here alone `error` holds an object rather than a
-message: `{"error": {"issues": [...], "name": "ZodError"}}`. This route also validates the body
-before it checks the key, so a `400` does not mean the key was accepted
+message: `{"error": {"issues": [...], "name": "ZodError"}}`. This route also
+validates the body before it checks the key, so a `400` does not mean the key
+was accepted
 ([observed.md](observed.md#18-an-invalid-template-body-answers-with-an-error-object)).
 
 `403` returns `{"error": "exceeds-custom-exercise-limit", "message": "…"}`,
@@ -87,10 +90,9 @@ which the spec describes as a free-account limit of 7 custom exercises. An
 active Pro account cannot reach it
 ([observed.md](observed.md#the-403-limits-are-free-account-limits)).
 
-**`exercise_type` decides which set fields carry meaning.** A `duration`
-exercise ignores `weight_kg` and `reps`, and a `distance_duration` exercise
-uses `distance_meters` with `duration_seconds`. Pick the type from how the
-movement is actually logged.
+**`exercise_type` decides which set fields carry meaning**, field by field in
+[objects.md](objects.md#exercise-types). Pick the type from how the movement is
+actually logged.
 
 ## GET /v1/exercise_templates/{exerciseTemplateId}
 

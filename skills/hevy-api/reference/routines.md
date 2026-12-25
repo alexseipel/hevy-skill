@@ -51,7 +51,7 @@ curl -s -X POST "https://api.hevyapp.com/v1/routines" \
         { "exercise_template_id": "D04AC939",
           "superset_id": null,
           "rest_seconds": 90,
-          "notes": "Slow and controlled.",
+          "pinned_notes": [{ "content": "Slow and controlled." }],
           "sets": [
             { "type": "normal", "weight_kg": 100, "reps": 10,
               "rep_range": { "start": 8, "end": 12 } }
@@ -90,13 +90,15 @@ shape as the create body, with `notes` nullable.
 
 **It replaces the routine.** Verified on 2026-11-18 the same way as the workout
 route: two exercises in, one sent on the update, one left afterwards. Send the
-full exercise list every time, stripped of the keys only reads carry: `index`
-on sets, `index` and `title` on exercises
-([observed.md](observed.md#write-behaviour)).
+full exercise list every time, turned into a write body by the filter in
+[recipes.md](recipes.md#editing-without-losing-data).
 
-**Drop a null `rep_range` too.** A read returns `"rep_range": null` for a set
-without one, and sending that back is a `400`, though the spec marks the field
-nullable. Omit the key, or send `{"start": null, "end": null}`
+**An exercise sent without `pinned_notes` and `notes` loses its notes**, and so
+does one sent with an empty `pinned_notes`
+([objects.md](objects.md#notes-on-an-exercise)). Verified on 2026-12-25.
+
+**A null `rep_range` is a `400`**, though a read can return one and the spec
+marks the field nullable. Omit the key, or send `{"start": null, "end": null}`
 ([observed.md](observed.md#22-a-routine-update-refuses-the-null-it-returns)).
 
 A routine cannot be emptied, because `exercises: []` is a `400`. An omitted

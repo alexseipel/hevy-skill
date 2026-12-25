@@ -24,9 +24,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PUBLISHED_ROOT = ROOT / "skills"
 DEV_ROOT = ROOT / ".agents" / "skills"
 
-# No single directory covers every tool: Codex reads .agents/skills, Claude Code
-# .claude/skills, Cursor .cursor/skills and Gemini CLI .gemini/skills. A skill
-# wired into only some of them is invisible to the rest.
+# Codex, Cursor and Gemini CLI read .agents/skills, and Claude Code only
+# .claude/skills. The other two mirrors serve the directories Cursor and Gemini
+# CLI read besides.
 MIRROR_DIRS = tuple(ROOT / f".{tool}" / "skills"
                     for tool in ("claude", "cursor", "gemini"))
 
@@ -55,6 +55,8 @@ SECRET_ALLOWLIST = ("00000000-0000-0000-0000-000000000000",
 
 MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\(([^)#\s]*)(#[^)\s]*)?\)")
 HEADING = re.compile(r"^#{1,6}\s+(.*)$")
+SCRIPT_ANCHOR = re.compile(r"([\w-]+\.md)#([\w-]+)")
+REFERENCE_DIR = PUBLISHED_ROOT / "hevy-api" / "reference"
 
 failures: list[str] = []
 
@@ -209,6 +211,14 @@ def check_links(path: Path) -> None:
                 fail(path, "anchor", f"no heading matches {target}{anchor}")
 
 
+def check_script_anchors(path: Path) -> None:
+    """A heading a script cites, such as observed.md with an anchor, still exists."""
+    for name, anchor in SCRIPT_ANCHOR.findall(path.read_text()):
+        target = REFERENCE_DIR / name
+        if not target.is_file() or anchor not in heading_anchors(target):
+            fail(path, "anchor", f"no heading matches {name}#{anchor}")
+
+
 def check_secrets(path: Path) -> None:
     text = path.read_text()
     for rule, pattern in SECRET_PATTERNS:
@@ -239,13 +249,15 @@ def main() -> int:
     # The repo's front door and its workflows leak keys as readily as a fixture.
     scanned += [ROOT / name for name in
                 ("README.md", "AGENTS.md", "CONTRIBUTING.md", "CLAUDE.md",
-                 "NOTICE", "LICENSE")]
+                 "CHANGELOG.md", "SECURITY.md", "NOTICE", "LICENSE")]
     scanned += sorted((ROOT / ".github" / "workflows").glob("*.yml"))
     for path in scanned:
         if path.is_file() and path.suffix in (".md", ".py", ".json", ".yml", ""):
             check_secrets(path)
             if path.suffix == ".md":
                 check_links(path)
+            elif path.suffix in (".py", ".json"):
+                check_script_anchors(path)
 
     if failures:
         print(f"{len(failures)} problem(s):", file=sys.stderr)

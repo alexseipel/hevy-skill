@@ -48,7 +48,8 @@ A routine set has no `rpe`, and a workout set has no `rep_range`.
 | ---------------------- | ------------ | ---------------------------------------------- |
 | `index`                | number       | position within the workout or routine, from 0 |
 | `title`                | string       | resolved from the template, such as `Bench Press (Barbell)` |
-| `notes`                | string, null |                                                |
+| `pinned_notes`         | ExerciseNote[] | [notes](#notes-on-an-exercise), oldest first, empty without any |
+| `notes`                | string, null | deprecated: the same notes joined into one string |
 | `exercise_template_id` | string       | use it against `/v1/exercise_templates/{id}`   |
 | `superset_id`          | number, null | `null` means the exercise is not in a superset |
 | `sets`                 | Set[]        |                                                |
@@ -65,13 +66,36 @@ A superset id can be `0`, so test it against `null` rather than for truthiness
 | `exercise_template_id` | string        | such as `D04AC939`                       |
 | `superset_id`          | integer, null | the same name the response uses          |
 | `rest_seconds`         | integer, null | routines only                            |
-| `notes`                | string, null  |                                          |
+| `pinned_notes`         | ExerciseNoteInput[] | `[{"content": "…"}]`, never `null` |
+| `notes`                | string, null  | deprecated, and ignored beside `pinned_notes` |
 | `sets`                 | Set[]         |                                          |
 
 The request and response use the same name for `superset_id`, so nothing needs
-renaming. A round trip still strips the response-only keys, `index` and
-`title` here and `index` on each set, because the write schemas reject
-unrecognized keys ([observed.md](observed.md#write-behaviour)).
+renaming. A round trip still strips the response-only keys, because the write
+schemas reject unrecognized ones
+([recipes.md](recipes.md#editing-without-losing-data)).
+
+## Notes on an exercise
+
+An exercise in a workout or routine carries its notes twice since December
+2026. `pinned_notes` holds them one by one, each with an `id`, a `content` and
+a `created_at`. `notes` is the older field, now deprecated, and reads as the
+contents joined by a blank line.
+
+**An update rewrites all of them**, on a workout and on a routine alike:
+
+| The update sends              | Notes afterwards                                   |
+| ----------------------------- | -------------------------------------------------- |
+| `pinned_notes` as `{content}` objects | exactly those                              |
+| both fields                   | those in `pinned_notes`. `notes` is ignored        |
+| `notes` alone                 | one note holding the whole string                  |
+| `pinned_notes: []`            | none, whatever `notes` says                        |
+| neither field                 | **none**                                           |
+| `pinned_notes` as it was read | unchanged: a `400`, because of `id` and `created_at` |
+
+Send `pinned_notes` with each entry cut to its `content`, and leave `notes`
+out. Note ids are new after every update, so never store one. Verified on
+2026-12-25 ([observed.md](observed.md#24-an-update-rewrites-an-exercises-notes)).
 
 ## Workout
 
@@ -88,8 +112,8 @@ unrecognized keys ([observed.md](observed.md#write-behaviour)).
 | `exercises`   | Exercise[] |                                             |
 | `media`       | WorkoutMedia[] | images and videos, in display order     |
 
-`is_private` can be sent when creating a workout, and the response schema does
-not list it, so do not expect to read it back.
+`is_private` can be sent when writing a workout, and no response carries it, so
+a private workout cannot be told from a public one.
 
 ### WorkoutMedia
 
@@ -135,12 +159,23 @@ the same way `is_private` behaves on a workout.
 | ------------------------- | ----------------- | -------------------------------------------- |
 | `id`                      | string            | the value to send as `exercise_template_id`  |
 | `title`                   | string            |                                              |
-| `type`                    | string            | one of the exercise types below              |
+| `type`                    | string            | one of the [types on a read](#exercise-types) |
 | `primary_muscle_group`    | string            | one muscle group                             |
 | `secondary_muscle_groups` | string[]          |                                              |
 | `equipment`               | EquipmentCategory |                                              |
 | `is_custom`               | boolean           | `true` for exercises the account created     |
 | `thumbnail_url`           | string, null      | image URL, or `null` when absent             |
+
+## PinnedNote
+
+A note on an exercise template, from [the pinned-note routes](pinned-notes.md).
+
+| Field                  | Type   | Notes                          |
+| ---------------------- | ------ | ------------------------------ |
+| `id`                   | string | UUID, stable across edits      |
+| `exercise_template_id` | string | the exercise it is pinned to   |
+| `content`              | string | 1 to 10,000 characters         |
+| `created_at`           | string | ISO 8601                       |
 
 ## ExerciseHistoryEntry
 
@@ -228,10 +263,37 @@ an empty array
 `lats`, `upper_back`, `traps`, `lower_back`, `chest`, `cardio`, `neck`,
 `full_body`, `other`.
 
-**`CustomExerciseType`**: `weight_reps`, `reps_only`, `bodyweight_reps`,
-`bodyweight_assisted_reps`, `duration`, `weight_duration`, `distance_duration`,
-`short_distance_weight`. The type fixes which set fields mean anything: a
-`duration` exercise ignores `weight_kg` and `reps`.
+**Set type**: `warmup`, `normal`, `failure`, `dropset`.
+
+### Exercise types
+
+The type fixes which set fields mean anything. The spec lists the values for
+creating an exercise only, so the read column is what the 454 templates of one
+account held on 2026-12-25. Rows marked * had no logged set to check, and follow
+from the type's name.
+
+| Type | Create | Read | Set fields that count |
+| ---- | ------ | ---- | --------------------- |
+| `weight_reps` | yes | yes | `weight_kg`, `reps` |
+| `reps_only` | yes | yes | `reps` |
+| `duration` * | yes | yes | `duration_seconds` |
+| `distance_duration` | yes | yes | `distance_meters`, `duration_seconds` |
+| `short_distance_weight` | yes | yes | `weight_kg`, `distance_meters` |
+| `weight_duration` * | yes | not seen | `weight_kg`, `duration_seconds` |
+| `bodyweight_reps` * | yes | not seen | `reps` |
+| `bodyweight_assisted_reps` * | yes | not seen | `reps`, and `weight_kg` as assistance |
+| `bodyweight_weighted` | no | yes | `reps`, and `weight_kg` as added weight |
+| `bodyweight_assisted` | no | yes | `reps`, and `weight_kg` as assistance |
+| `floors_duration` * | no | yes | `custom_metric` as floors, `duration_seconds` |
+| `steps_duration` * | no | yes | `custom_metric` as steps, `duration_seconds` |
+
+**On an assisted exercise a higher `weight_kg` is an easier set**: it is the
+help received. Never add it to lifted volume.
+
+**Hevy's app adds bodyweight, and the API does not.** For pull-ups, chin-ups,
+dips and handstand push-ups the app counts
+[bodyweight plus added weight, or minus assistance](https://help.hevyapp.com/hc/en-us/articles/44098622782487-Bodyweight-Exercises-in-Hevy-Bodyweight-vs-Assisted-vs-Weighted).
+A volume summed from `weight_kg` is therefore lower than the app's on them.
 
 **On a dumbbell exercise, `weight_kg` is the total lifted per rep.** Hevy's app
 says so on the exercise screen, giving a pair of 10 kg dumbbells as 20 kg.
@@ -254,12 +316,9 @@ from [GET /v1/user/info](user.md).
 These preferences do not change the units in API payloads. Per-exercise unit
 overrides are not exposed by the current schema.
 
-The consequence is practical: a number read off the phone will not match the
-API for anyone on imperial units, and neither side is wrong. Convert when you
-quote a figure back, and label it. One pound is 0.45359237 kilograms by
+A number read off the phone will not match the API for anyone on imperial units.
+Convert when you quote a figure back, and label it. One pound is 0.45359237 kilograms by
 definition, so a kilogram is about 2.2046 pounds.
 
 `custom_metric` is unrelated to any of this. It is the free-form set field, not
 a measurement system.
-
-**Set type**: `warmup`, `normal`, `failure`, `dropset`.

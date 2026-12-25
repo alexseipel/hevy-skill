@@ -52,7 +52,7 @@ Take the highest tier that covers the claim.
 
 | Tier | What | Use for |
 | ---- | ---- | ------- |
-| 1 | The Hevy API reference at `api.hevyapp.com/docs` and the OpenAPI document it serves | every statement about a route, parameter, field, status code or default |
+| 1 | The Hevy API reference at `developers.hevy.com/docs`, the guides beside it, and the OpenAPI document it loads | every statement about a route, parameter, field, status code or default |
 | 2 | A response you captured yourself, kept with the request that produced it | behaviour the reference omits: pagination edges, error bodies, limits |
 | 3 | Hevy's own product and support pages | product facts: what a plan includes, what the app calls a thing |
 

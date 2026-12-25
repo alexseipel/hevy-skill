@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import http.client
 import json
 import os
 import pathlib
 import re
-import signal
 import sqlite3
 import sys
 import time
@@ -45,6 +45,13 @@ DATASETS = {
     "routines": "no change feed: refreshed in full on every sync",
 }
 
+# The mirror tables behind each dataset, the one row per item first.
+DATASET_TABLES = {
+    "workouts": ("workouts", "exercises", "sets"),
+    "measurements": ("measurements",),
+    "routines": ("routines",),
+}
+
 # Per-route pageSize caps. The API answers 400 above these.
 PAGE_SIZE_CAP = {
     "/v1/workouts": 10,
@@ -53,6 +60,7 @@ PAGE_SIZE_CAP = {
     "/v1/routine_folders": 10,
     "/v1/exercise_templates": 100,
     "/v1/body_measurements": 10,
+    "/v1/pinned_notes": 100,
 }
 
 RETRY_STATUSES = {429, 500, 502, 503, 504}
@@ -66,6 +74,11 @@ CALLS_BEFORE_HINT = 10
 _api_calls = 0
 
 
+def warn(message: str) -> None:
+    """For what would lose data unread, so HEVY_QUIET does not silence it."""
+    print(f"[hevy] {message}", file=sys.stderr)
+
+
 def notify(message: str) -> None:
     # "0" keeps the notices: a truthiness check would read it as quiet.
     if os.environ.get("HEVY_QUIET", "") in ("", "0"):
@@ -73,12 +86,13 @@ def notify(message: str) -> None:
 
 
 class HevyError(RuntimeError):
-    """An API response that was not a success."""
+    """A response that was not a success, or status 0 for none at all."""
 
     def __init__(self, status: int, body: str, url: str, note: str | None = None) -> None:
         self.status = status
         self.body = body
-        message = f"HTTP {status} from {url}: {body[:400]}"
+        message = (f"HTTP {status} from {url}: {body[:400]}" if status
+                   else f"No complete response from {url}: {body}")
         if note:
             message += "\n" + note
         super().__init__(message)
@@ -88,12 +102,29 @@ def api_key() -> str:
     key = os.environ.get("HEVY_API_KEY", "").strip()
     if not key:
         sys.exit("HEVY_API_KEY is not set. Get a key at https://developers.hevy.com/api-key")
+    # http.client would print the whole key in the error it raises for one of these.
+    if not re.fullmatch(r"[\x21-\x7e]+", key):
+        sys.exit("HEVY_API_KEY holds a character no key can contain, such as a line break "
+                 "or an ellipsis. Copy it again from https://developers.hevy.com/api-key")
     return key
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Fail on a redirect: following one sends the api-key header to the new host."""
+
+    def redirect_request(self, *args, **kwargs) -> None:
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
 
 
 WRITE_INTERRUPTED = ("The failed request was a write and may still have been "
                      "applied. Read the resource back before retrying: the API "
                      "cannot delete training data, so a duplicate create is permanent.")
+
+# Dropped connections and timeouts are OSErrors. A body cut short is not.
+TRANSPORT_ERRORS = (OSError, http.client.HTTPException)
 
 # Fixed windows and no Retry-After header (https://developers.hevy.com/rate-limits).
 RATE_LIMITED = ("Hevy counts requests in fixed windows of five minutes, or 24 "
@@ -131,7 +162,7 @@ def request(method: str, path: str, params: dict | None = None,
         _api_calls += 1
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with OPENER.open(req, timeout=30) as resp:
                 raw = resp.read().decode("utf-8", "replace")
                 if not raw.strip():
                     return None
@@ -143,7 +174,10 @@ def request(method: str, path: str, params: dict | None = None,
                     return raw.strip()
         except urllib.error.HTTPError as exc:
             with exc:
-                raw = exc.read().decode("utf-8", "replace")
+                try:
+                    raw = exc.read().decode("utf-8", "replace")
+                except TRANSPORT_ERRORS:
+                    raw = "(the error body did not arrive)"
             # A 401 is the plain string "InvalidApiKey" as text/html, never JSON.
             retryable = exc.code == 429 or (not write and exc.code in RETRY_STATUSES)
             if retryable and attempt < retries:
@@ -152,11 +186,12 @@ def request(method: str, path: str, params: dict | None = None,
             note = (RATE_LIMITED if exc.code == 429
                     else WRITE_INTERRUPTED if write and exc.code >= 500 else None)
             raise HevyError(exc.code, raw, url, note) from None
-        except urllib.error.URLError as exc:
+        except TRANSPORT_ERRORS as exc:
             if not write and attempt < retries:
                 time.sleep(2 ** attempt)
                 continue
-            raise HevyError(0, str(exc.reason), url,
+            reason = getattr(exc, "reason", None) or exc
+            raise HevyError(0, f"{type(exc).__name__}: {reason}", url,
                             WRITE_INTERRUPTED if write else None) from None
     raise AssertionError("unreachable")
 
@@ -187,8 +222,46 @@ def paginate(path: str, key: str, page_size: int | None = None,
 
 def read_json_arg(source: str) -> dict:
     """Load a JSON body from a file path, or from stdin when given '-'."""
-    text = sys.stdin.read() if source == "-" else open(source, encoding="utf-8").read()
+    text = (sys.stdin.read() if source == "-"
+            else pathlib.Path(source).read_text(encoding="utf-8"))
     return json.loads(text)
+
+
+# What a read carries and the matching PUT rejects (reference/recipes.md). Dropped
+# by name, so a key Hevy adds later fails loudly instead of vanishing.
+READ_ONLY_KEYS = {"id", "routine_id", "created_at", "updated_at", "media"}
+
+
+def write_body(kind: str, item: dict) -> dict:
+    """Turn a workout or routine as read into the body its PUT accepts."""
+    def exercise_body(exercise: dict) -> dict:
+        kept = {k: v for k, v in exercise.items() if k not in ("index", "title")}
+        notes = [{"content": note["content"]} for note in kept.pop("pinned_notes", None) or []]
+        # `notes` repeats these and is ignored beside them (reference/objects.md).
+        if notes or not kept.get("notes"):
+            kept.pop("notes", None)
+            kept["pinned_notes"] = notes
+        kept["sets"] = [{k: v for k, v in one.items()
+                         if k != "index" and not (k == "rep_range" and v is None)}
+                        for one in exercise.get("sets") or []]
+        return kept
+
+    body = {k: v for k, v in item.items() if k not in READ_ONLY_KEYS}
+    body["exercises"] = [exercise_body(e) for e in item.get("exercises") or []]
+    warn("The API never returns whether a workout is private. Add \"is_private\": true "
+         "to this body if it is." if kind == "workout" else
+         "The API never returns a routine's own notes. Add \"notes\" to this body "
+         "if it has any.")
+    for exercise in item.get("exercises") or []:
+        if not exercise.get("sets"):
+            warn(f"{exercise.get('title')} has no sets, and Hevy drops an exercise "
+                 f"written without any. Add a set to keep it.")
+    return {kind: body}
+
+
+def read_text_arg(value: str) -> str:
+    """The argument itself, or stdin when given '-', for text with line breaks."""
+    return sys.stdin.read().rstrip("\n") if value == "-" else value
 
 
 def read_image_arg(source: str) -> tuple[bytes, str]:
@@ -208,8 +281,8 @@ def emit(value: object) -> None:
 def require_confirmation(args: argparse.Namespace) -> None:
     """Refuse a write unless it was asked for explicitly.
 
-    The API cannot delete training data, so a create is permanent and an
-    update overwrites. The flag is the only undo available.
+    The API cannot delete training data and has no undo, so an update or a
+    deleted note is gone and a created workout stays.
     """
     if not getattr(args, "yes", False):
         sys.exit("This command writes to your Hevy account and cannot be undone.\n"
@@ -261,6 +334,9 @@ def rank_exercises(per_exercise: dict[str, dict], limit: int = 10) -> dict:
     return ranked_out
 
 
+# weight_kg is the help received on these, not a load lifted (reference/objects.md).
+ASSISTED_TYPES = {"bodyweight_assisted", "bodyweight_assisted_reps"}
+
 # The API stores kilograms regardless of display preferences (reference/objects.md).
 KG_PER_LB = 0.45359237
 
@@ -291,6 +367,23 @@ def to_pounds(summary: dict) -> dict:
     return out
 
 
+def missing_templates(workouts: list[dict], known: dict[str, dict]) -> dict[str, dict]:
+    """Fetch the templates the cached catalogue lacks, by id.
+
+    An exercise created after the catalogue was cached is one. Without its type,
+    assistance would count as load.
+    """
+    ids = {e.get("exercise_template_id") for w in workouts for e in w.get("exercises", [])}
+    found = {}
+    for template_id in sorted(ids - set(known) - {None}):
+        try:
+            found[template_id] = request("GET", f"/v1/exercise_templates/{seg(template_id)}")
+        except HevyError as exc:
+            if exc.status != 404:
+                raise
+    return found
+
+
 def training_summary(weeks: int) -> dict:
     """Aggregate recent training the way a person asks about it.
 
@@ -312,7 +405,9 @@ def training_summary(weeks: int) -> dict:
             break
         page += 1
 
-    volume_kg = sets = reps = 0
+    by_id.update(missing_templates(workouts, by_id))
+
+    volume_kg = sets = reps = assisted = 0
     per_muscle: dict[str, float] = {}
     per_exercise: dict[str, dict] = {}
     minutes = 0.0
@@ -322,6 +417,7 @@ def training_summary(weeks: int) -> dict:
         for exercise in workout.get("exercises", []):
             template = by_id.get(exercise.get("exercise_template_id"), {})
             muscle = template.get("primary_muscle_group", "unknown")
+            is_assisted = template.get("type") in ASSISTED_TYPES
             # Keyed on the id: a renamed template leaves old workouts under the
             # old title, splitting one exercise in two (reference/observed.md).
             entry = per_exercise.setdefault(
@@ -332,7 +428,10 @@ def training_summary(weeks: int) -> dict:
                 if one.get("type") == "warmup":
                     continue
                 weight, count = one.get("weight_kg") or 0, one.get("reps") or 0
+                if is_assisted:
+                    weight = 0
                 load = weight * count
+                assisted += is_assisted
                 sets += 1
                 reps += count
                 volume_kg += load
@@ -367,6 +466,8 @@ def training_summary(weeks: int) -> dict:
         "workouts": len(workouts),
         "hours_trained": round(minutes / 60, 1),
         "working_sets": sets,
+        # Counted above and in reps, and left out of every volume figure.
+        "assisted_sets": assisted,
         "reps": reps,
         "volume_kg": round(volume_kg),
         "volume_by_muscle_group": dict(
@@ -382,7 +483,6 @@ def training_summary(weeks: int) -> dict:
             "note": "latest reading predates the window" if stale else None,
         },
     }
-
 
 
 SCHEMA = """
@@ -484,6 +584,22 @@ def store_workout(db: sqlite3.Connection, workout: dict) -> None:
                         one.get("rpe"), one.get("custom_metric")))
 
 
+def drop_disabled(db: sqlite3.Connection, datasets: list[str]) -> dict[str, int]:
+    """Delete rows no sync refreshes, which 'sql' would otherwise answer from."""
+    dropped = {}
+    for name, tables in DATASET_TABLES.items():
+        if name in datasets:
+            continue
+        rows = db.execute(f"SELECT COUNT(*) AS n FROM {tables[0]}").fetchone()["n"]
+        for table in tables:
+            db.execute(f"DELETE FROM {table}")
+        # Without its rows a watermark would make the next sync skip the backfill.
+        db.execute("DELETE FROM meta WHERE key = ?", (f"{name}_watermark",))
+        if rows:
+            dropped[name] = rows
+    return dropped
+
+
 def sync(datasets: list[str], full: bool = False) -> dict:
     """Bring the mirror up to date. Cheap when nothing changed."""
     db = open_db()
@@ -533,10 +649,15 @@ def sync(datasets: list[str], full: bool = False) -> dict:
                         for r in rows])
         counts["routines"] = {"replaced": len(rows)}
 
+    # Last, so the write lock is not held while pages are fetched.
+    dropped = drop_disabled(db, datasets)
     db.execute("INSERT OR REPLACE INTO meta VALUES ('last_synced_at', ?)",
                (dt.datetime.now(dt.timezone.utc).isoformat(),))
     db.commit()
     db.close()
+    for name, rows in dropped.items():
+        notify(f"removed {rows} stored {name} from the local mirror, "
+               f"because {name} are not enabled")
     written = ", ".join(f"{name}: {v}" for name, v in counts.items())
     notify(f"wrote to the local mirror at {DB_FILE} ({written})")
     return counts
@@ -588,8 +709,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     listing("workouts", "GET /v1/workouts")
     sub.add_parser("workout-count", help="GET /v1/workouts/count")
+    as_body = "print it as a body for the update command, without read-only keys"
     p = sub.add_parser("workout", help="GET /v1/workouts/{workoutId}")
     p.add_argument("workout_id")
+    p.add_argument("--as-body", action="store_true", help=as_body)
     p = sub.add_parser("create-workout", help="POST /v1/workouts")
     p.add_argument("body", help="JSON file, or - for stdin")
     p = sub.add_parser("update-workout", help="PUT /v1/workouts/{workoutId}")
@@ -604,6 +727,7 @@ def build_parser() -> argparse.ArgumentParser:
     listing("routines", "GET /v1/routines")
     p = sub.add_parser("routine", help="GET /v1/routines/{routineId}")
     p.add_argument("routine_id")
+    p.add_argument("--as-body", action="store_true", help=as_body)
     p = sub.add_parser("create-routine", help="POST /v1/routines")
     p.add_argument("body", help="JSON file, or - for stdin")
     p = sub.add_parser("update-routine", help="PUT /v1/routines/{routineId}")
@@ -630,6 +754,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--start", help="ISO 8601 start_date")
     p.add_argument("--end", help="ISO 8601 end_date")
 
+    p = listing("pinned-notes", "GET /v1/pinned_notes")
+    p.add_argument("--template", metavar="ID", help="only notes on this exercise template")
+    p = sub.add_parser("create-pinned-note", help="POST /v1/pinned_notes")
+    p.add_argument("template_id")
+    p.add_argument("content", help="1 to 10,000 characters, or - for stdin")
+    p = sub.add_parser("update-pinned-note", help="PUT /v1/pinned_notes/{noteId}")
+    p.add_argument("note_id")
+    p.add_argument("content", help="1 to 10,000 characters, or - for stdin")
+    p = sub.add_parser("delete-pinned-note", help="DELETE /v1/pinned_notes/{noteId}")
+    p.add_argument("note_id")
+
     listing("measurements", "GET /v1/body_measurements")
     p = sub.add_parser("measurement", help="GET /v1/body_measurements/{date}")
     p.add_argument("date", help="YYYY-MM-DD")
@@ -653,7 +788,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Opt-in local mirror. Off unless the user turns it on.
     cache = sub.add_parser("cache", help="Manage the optional local mirror (off by default)")
     cache_sub = cache.add_subparsers(dest="cache_command", required=True)
-    enable = cache_sub.add_parser("enable", help="store the named datasets locally")
+    enable = cache_sub.add_parser("enable", help="store the named datasets locally, "
+                                                  "besides any already enabled")
     for name, note in DATASETS.items():
         enable.add_argument(f"--{name}", action="store_true", help=note)
     cache_sub.add_parser("status", help="what is stored, how fresh, how large")
@@ -671,7 +807,8 @@ def build_parser() -> argparse.ArgumentParser:
     # Writes are permanent: the API cannot delete training data.
     for name in ("create-workout", "update-workout", "add-workout-image",
                  "create-routine", "update-routine", "create-folder",
-                 "create-template", "create-measurement", "update-measurement",
+                 "create-template", "create-pinned-note", "update-pinned-note",
+                 "delete-pinned-note", "create-measurement", "update-measurement",
                  "set-measurement-image"):
         sub.choices[name].add_argument(
             "--yes", action="store_true",
@@ -685,10 +822,13 @@ def run_cache_command(args: argparse.Namespace) -> object:
     action = args.cache_command
 
     if action == "enable":
-        chosen = [name for name in DATASETS if getattr(args, name, False)]
-        if not chosen:
+        named = [name for name in DATASETS if getattr(args, name, False)]
+        if not named:
             sys.exit("Name at least one dataset. Nothing is stored implicitly.\n"
                      + "\n".join(f"  --{n:<14} {note}" for n, note in DATASETS.items()))
+        # Added to what is already on: naming a second dataset is no request to drop the first.
+        already = enabled_datasets()
+        chosen = [name for name in DATASETS if name in named or name in already]
         config["cache"] = {
             "datasets": chosen,
             "enabled_at": dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -755,7 +895,8 @@ def run(args: argparse.Namespace) -> object:
     if cmd == "workout-count":
         return request("GET", "/v1/workouts/count")
     if cmd == "workout":
-        return request("GET", f"/v1/workouts/{seg(args.workout_id)}")
+        workout = request("GET", f"/v1/workouts/{seg(args.workout_id)}")
+        return write_body("workout", workout) if args.as_body else workout
     if cmd == "create-workout":
         require_confirmation(args)
         return request("POST", "/v1/workouts", body=read_json_arg(args.body))
@@ -781,7 +922,8 @@ def run(args: argparse.Namespace) -> object:
             return paginate("/v1/routines", "routines", args.page_size)
         return request("GET", "/v1/routines", params=page_params())
     if cmd == "routine":
-        return request("GET", f"/v1/routines/{seg(args.routine_id)}")
+        wrapped = request("GET", f"/v1/routines/{seg(args.routine_id)}")
+        return write_body("routine", wrapped["routine"]) if args.as_body else wrapped
     if cmd == "create-routine":
         require_confirmation(args)
         return request("POST", "/v1/routines", body=read_json_arg(args.body))
@@ -820,6 +962,24 @@ def run(args: argparse.Namespace) -> object:
     if cmd == "history":
         return request("GET", f"/v1/exercise_history/{seg(args.template_id)}",
                        params={"start_date": args.start, "end_date": args.end})
+
+    if cmd == "pinned-notes":
+        extra = {"exercise_template_id": args.template}
+        if args.all:
+            return paginate("/v1/pinned_notes", "pinned_notes", args.page_size, extra)
+        return request("GET", "/v1/pinned_notes", params={**page_params(), **extra})
+    if cmd == "create-pinned-note":
+        require_confirmation(args)
+        return request("POST", "/v1/pinned_notes",
+                       body={"pinned_note": {"exercise_template_id": args.template_id,
+                                             "content": read_text_arg(args.content)}})
+    if cmd == "update-pinned-note":
+        require_confirmation(args)
+        return request("PUT", f"/v1/pinned_notes/{seg(args.note_id)}",
+                       body={"pinned_note": {"content": read_text_arg(args.content)}})
+    if cmd == "delete-pinned-note":
+        require_confirmation(args)
+        return request("DELETE", f"/v1/pinned_notes/{seg(args.note_id)}")
 
     if cmd == "measurements":
         if args.all:
@@ -879,9 +1039,20 @@ def suggest_mirror_if_expensive(command: str) -> None:
 
 
 def main() -> int:
+    # JSON is UTF-8. A redirect on Windows is not, and would fail after the write.
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace"
+                               if stream is not sys.stdin else "strict")
     args = build_parser().parse_args()
     try:
-        emit(run(args))
+        result = run(args)
+        try:
+            emit(result)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            # `| head` has read enough. The interpreter flushes once more at exit.
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         suggest_mirror_if_expensive(args.command)
     except HevyError as exc:
         print(str(exc), file=sys.stderr)
@@ -893,7 +1064,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # Die quietly on a closed pipe, so `workouts --all | head` ends clean.
-    if hasattr(signal, "SIGPIPE"):
-        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     sys.exit(main())

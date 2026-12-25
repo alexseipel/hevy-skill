@@ -1,7 +1,7 @@
 # Body measurements
 
-Five routes. One entry per date, and the date is the key: there is no separate
-measurement id anywhere in this resource.
+Five routes. One entry per date, and the date is the key: responses carry an
+`id`, and no route takes it.
 
 Every field except `date` is a nullable number. The full list is in
 [objects.md](objects.md#bodymeasurement).
@@ -74,17 +74,20 @@ patch, and it is the sharpest edge in the API. Verified on 2026-11-18: an entry
 holding `weight_kg`, `fat_percent` and `chest_cm`, updated with
 `{"weight_kg": 72}` alone, came back holding the weight and nothing else.
 
-Read, merge, then write. `PutBodyMeasurement` has no `date`, no `id` and no
-`created_at`. This route ignored all three on 2026-11-18, along with
-`picture_url`, so the `del` below matches the schema, not a server check:
+Read, merge, then write, and stop if the read fails:
 
 ```bash
 DATE=2024-08-14
-curl -s "https://api.hevyapp.com/v1/body_measurements/$DATE" -H "api-key: $HEVY_API_KEY" \
-  | jq 'del(.date, .id, .created_at) | .weight_kg = 81' \
-  | curl -s -X PUT "https://api.hevyapp.com/v1/body_measurements/$DATE" \
-      -H "api-key: $HEVY_API_KEY" -H "Content-Type: application/json" --data-binary @-
+curl -sf "https://api.hevyapp.com/v1/body_measurements/$DATE" -H "api-key: $HEVY_API_KEY" > entry.json \
+  && jq -e 'select(.date) | del(.date, .id, .created_at, .picture_url) | .weight_kg = 81' entry.json > body.json \
+  && curl -sf -X PUT "https://api.hevyapp.com/v1/body_measurements/$DATE" \
+      -H "api-key: $HEVY_API_KEY" -H "Content-Type: application/json" --data-binary @body.json
 ```
+
+**Never pipe the read straight into the `PUT`.** This route answers `200` to a
+body of unknown keys, so an error message sent by mistake replaces the entry.
+Checked on 2026-11-18: it ignored `date`, `id`, `created_at` and `picture_url`,
+none of which `PutBodyMeasurement` declares.
 
 `404` means there is nothing at that date to update, so create it with `POST`
 instead.

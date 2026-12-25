@@ -1,9 +1,9 @@
 # Authentication, OAuth and webhooks
 
-Two credentials reach the API, and the spec accepts either on all 24
+Two credentials reach the API, and the spec accepts either on all 28
 operations. This file restates
 [Hevy's authentication guide](https://developers.hevy.com/authentication) as
-read on 2026-11-18. **The OAuth flow was not exercised**: of everything below,
+read on 2026-12-25. **The OAuth flow was not exercised**: of everything below,
 only the two `401` bodies and the webhook subscription route were observed.
 
 | Credential         | Header                          | Reaches                         | `401` body                                |
@@ -77,21 +77,34 @@ counterpart.
 | `modify-workout`          | `POST /v1/workouts`, `PUT /v1/workouts/{workoutId}`, `POST /v1/workouts/{workoutId}/images`                                    |
 | `read-routine`            | `GET` on `/v1/routines`, `/v1/routines/{routineId}`, `/v1/routine_folders`, `/v1/routine_folders/{folderId}`                   |
 | `modify-routine`          | `POST /v1/routines`, `PUT /v1/routines/{routineId}`, `POST /v1/routine_folders`                                                |
-| `read-exercise`           | `GET` on `/v1/exercise_templates`, `/v1/exercise_templates/{exerciseTemplateId}`                                               |
-| `modify-exercise`         | `POST /v1/exercise_templates`                                                                                                  |
+| `read-exercise`           | `GET` on `/v1/exercise_templates`, `/v1/exercise_templates/{exerciseTemplateId}`, `/v1/pinned_notes`                           |
+| `modify-exercise`         | `POST /v1/exercise_templates`, `POST /v1/pinned_notes`, `PUT` and `DELETE` on `/v1/pinned_notes/{noteId}`                      |
 | `read-body-measurement`   | `GET` on `/v1/body_measurements`, `/v1/body_measurements/{date}`                                                               |
 | `modify-body-measurement` | `POST /v1/body_measurements`, `PUT /v1/body_measurements/{date}`, `PUT /v1/body_measurements/{date}/image`                     |
 | `read-profile`            | `GET /v1/user/info`                                                                                                            |
 
-The guide also lists four pinned-note routes under the two exercise scopes.
-The API does not serve them
-([observed.md](observed.md#19-the-guides-name-routes-the-api-does-not-serve)).
+Every app also receives the user's username and profile picture, whatever its
+scopes.
+
+### What the terms rule out
+
+Hevy's [developer terms](https://developers.hevy.com/terms) bind anyone building
+an integration, and not a personal key used on its owner's account. Read them
+before writing an OAuth app. Among what they prohibit:
+
+- importing workouts into another tracker, unless Hevy's approval covers it
+- training AI models on the data, or combining it across users for statistics
+- selling the data, or passing it on outside the authorised use
+- presenting the app as run, sponsored or endorsed by Hevy
+
+An AI feature needs approval and has to tell users which provider receives
+their data.
 
 ## App webhooks
 
 An OAuth app with a webhook URL receives a `POST` whenever a connected user
 saves a new workout, provided that user granted `read-workout` or
-`modify-workout`.
+`modify-workout`. The user needs no Hevy Pro.
 
 ```json
 { "type": "workout.created", "workoutId": "f1085cdb-…", "userId": "11111111-…" }
@@ -114,7 +127,8 @@ def is_from_hevy(raw_body: bytes, signature: str, client_secret: str) -> bool:
 | Delivery rule   | Detail                                                                      |
 | --------------- | --------------------------------------------------------------------------- |
 | deadline        | answer `200` within 5 seconds                                               |
-| retries         | any other outcome is retried up to 5 times, so a `workoutId` can repeat     |
+| retries         | any other answer, a `201` included, is retried after 1, 5 and 15 minutes, so a `workoutId` can repeat |
+| giving up       | after the last retry Hevy removes the URL and emails you: add it again once fixed |
 | redirects       | not followed                                                                |
 | address         | public only: local and private network addresses are refused                |
 | secret rotation | later requests are signed with the new secret                               |
@@ -125,10 +139,20 @@ deletions still need
 
 ## Personal webhook
 
-Hevy's key page is titled "API key & webhooks" and sits behind a login, so its
-webhook documentation was not read. A subscription route is live and absent
-from the spec
-([observed.md](observed.md#20-a-webhook-subscription-route-the-spec-omits)).
-Whether that page manages it is unverified.
+A Hevy Pro account can have one webhook of its own, set on
+[the key page](https://developers.hevy.com/api-key). Every new workout sends a
+`POST` with one field:
 
-<!-- UNVERIFIED: the body POST /v1/webhook-subscription takes, and the payload a personal webhook delivers. -->
+```json
+{ "workoutId": "f1085cdb-32b2-4003-967d-53a3af8eaecb" }
+```
+
+It carries no signature. The page takes an optional `Authorization` header
+value instead, sent with every request, so set one and check it. The deadline,
+the retries, the removal and the redirect rule match the app webhook's.
+
+This is Hevy's own description, read on 2026-12-25 and not exercised. A
+subscription route is live and absent from the spec
+([observed.md](observed.md#20-a-webhook-subscription-route-the-spec-omits)).
+
+<!-- UNVERIFIED: the body POST /v1/webhook-subscription takes. -->

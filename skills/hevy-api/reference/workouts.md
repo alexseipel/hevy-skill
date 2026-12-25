@@ -55,7 +55,7 @@ curl -s -X POST "https://api.hevyapp.com/v1/workouts" \
       "exercises": [
         { "exercise_template_id": "D04AC939",
           "superset_id": null,
-          "notes": "Felt good today.",
+          "pinned_notes": [{ "content": "Felt good today." }],
           "sets": [
             { "type": "warmup", "weight_kg": 60, "reps": 8, "rpe": null },
             { "type": "normal", "weight_kg": 100, "reps": 10, "rpe": 8.5 }
@@ -135,10 +135,17 @@ exercises, updated with a body carrying one, came back with one. Every exercise
 you leave out is dropped, so read the workout, edit the object, and send the
 whole thing back. Its images are kept.
 
-**Strip the read-only keys first.** The write schema rejects unrecognized
-keys, and a read carries four: `index` on every set, `index` and `title` on
-every exercise, `media` on the workout. Sending them back is a `400` with
-"Unrecognized key(s)" ([observed.md](observed.md#write-behaviour)).
+**Turn the read into a write body first**, with the filter in
+[recipes.md](recipes.md#editing-without-losing-data). The write schema rejects
+the keys only reads carry, and other things are lost without an error:
+
+- **Exercise notes**, when the body carries neither `pinned_notes` nor `notes`,
+  or an empty `pinned_notes`
+  ([objects.md](objects.md#notes-on-an-exercise)).
+- **Every exercise left out**, or sent with an empty `sets`.
+- **Possibly the privacy setting.** `is_private` defaults to `false` and no read
+  returns it. Ask, and send `true` for a private workout. Whether an omitted
+  value publishes one is unverified.
 
 The response is wrapped the same way as the create response, so read the result
 from `body.workout[0]`.

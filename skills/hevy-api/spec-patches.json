@@ -1,13 +1,13 @@
 {
   "_comment": "Corrections applied to Hevy's published OpenAPI document. Each patch asserts what it expects to find, so a patch that stops matching means upstream changed and the correction needs re-checking rather than silently reapplying. See reference/observed.md for how each was verified.",
   "upstream": "https://developers.hevy.com/openapi.json",
-  "reads_verified_at": "2026-11-18",
+  "reads_verified_at": "2026-12-25",
   "writes_verified_at": "2026-11-18",
-  "upstream_checked_at": "2026-11-18",
+  "upstream_checked_at": "2026-12-25",
   "patches": [
     {
       "id": "api-key-401-note",
-      "why": "Upstream declares the scheme but no 401 on any operation, and this 401 is not JSON. Observed 2026-08-22, re-checked on all 24 operations 2026-11-18.",
+      "why": "Upstream declares the scheme but no 401 on any operation, and this 401 is not JSON. Observed 2026-08-22, re-checked on all 28 operations 2026-12-25.",
       "op": "merge",
       "pointer": "/components/securitySchemes/apiKey",
       "value": {
@@ -25,13 +25,13 @@
     },
     {
       "id": "measurement-id",
-      "why": "Every body measurement carries an integer id the spec omits. It is not accepted on write.",
+      "why": "Every body measurement carries an integer id the spec omits. PUT ignores it, observed 2026-11-18.",
       "op": "add",
       "pointer": "/components/schemas/BodyMeasurement/properties/id",
       "value": {
         "type": "integer",
         "readOnly": true,
-        "description": "Server-assigned id. Absent from the spec, and rejected by PUT.",
+        "description": "Server-assigned id. Absent from the spec, and ignored by PUT.",
         "example": 10000001
       }
     },
@@ -201,6 +201,108 @@
           }
         }
       }
+    },
+    {
+      "id": "equipment-category-type",
+      "why": "Upstream declares \"type\": \"enum\", which is not a JSON Schema type, so code generators reject the document. The values are strings.",
+      "op": "replace",
+      "pointer": "/components/schemas/EquipmentCategory/type",
+      "from": "enum",
+      "to": "string"
+    },
+    {
+      "id": "custom-exercise-type-type",
+      "why": "The same invalid \"type\": \"enum\" as EquipmentCategory.",
+      "op": "replace",
+      "pointer": "/components/schemas/CustomExerciseType/type",
+      "from": "enum",
+      "to": "string"
+    },
+    {
+      "id": "muscle-group-type",
+      "why": "The same invalid \"type\": \"enum\" as EquipmentCategory.",
+      "op": "replace",
+      "pointer": "/components/schemas/MuscleGroup/type",
+      "from": "enum",
+      "to": "string"
+    },
+    {
+      "id": "custom-exercise-required-flag",
+      "why": "Upstream marks the exercise property itself \"required\": true. Inside a schema that keyword takes a list of property names, and openapi-typescript 7.13.0 crashes on a boolean.",
+      "op": "remove",
+      "pointer": "/components/schemas/CreateCustomExerciseRequestBody/properties/exercise/required",
+      "from": true
+    },
+    {
+      "id": "custom-exercise-required-list",
+      "why": "Says on the parent object what the removed flag meant. A body without exercise answers 400, observed 2026-08-24.",
+      "op": "add",
+      "pointer": "/components/schemas/CreateCustomExerciseRequestBody/required",
+      "value": ["exercise"]
+    },
+    {
+      "id": "workout-id-schema",
+      "why": "A parameter needs a schema or a content map, and upstream gives its path ids neither. Workout ids are UUID strings.",
+      "op": "add-parameter-schema",
+      "parameter": "workoutId",
+      "operations": ["GET /v1/workouts/{workoutId}", "PUT /v1/workouts/{workoutId}", "POST /v1/workouts/{workoutId}/images"],
+      "value": { "type": "string" }
+    },
+    {
+      "id": "routine-id-schema",
+      "why": "As for workoutId. Routine ids are UUID strings.",
+      "op": "add-parameter-schema",
+      "parameter": "routineId",
+      "operations": ["GET /v1/routines/{routineId}", "PUT /v1/routines/{routineId}"],
+      "value": { "type": "string" }
+    },
+    {
+      "id": "folder-id-schema",
+      "why": "As for workoutId. Folder ids are integers, observed 2026-08-23.",
+      "op": "add-parameter-schema",
+      "parameter": "folderId",
+      "operations": ["GET /v1/routine_folders/{folderId}"],
+      "value": { "type": "integer" }
+    },
+    {
+      "id": "exercise-template-id-schema",
+      "why": "As for workoutId. Built-in ids are short hex strings and custom ones are UUIDs.",
+      "op": "add-parameter-schema",
+      "parameter": "exerciseTemplateId",
+      "operations": ["GET /v1/exercise_templates/{exerciseTemplateId}", "GET /v1/exercise_history/{exerciseTemplateId}"],
+      "value": { "type": "string" }
+    },
+    {
+      "id": "note-id-schema",
+      "why": "As for workoutId. Pinned note ids are UUID strings.",
+      "op": "add-parameter-schema",
+      "parameter": "noteId",
+      "operations": ["PUT /v1/pinned_notes/{noteId}", "DELETE /v1/pinned_notes/{noteId}"],
+      "value": { "type": "string" }
+    },
+    {
+      "id": "equipment-ref-siblings",
+      "why": "OpenAPI 3.0 allows no keyword beside a $ref, and a strict linter reports each one. The schema it points at carries its own example.",
+      "op": "replace",
+      "pointer": "/components/schemas/CreateCustomExerciseRequestBody/properties/exercise/properties/equipment_category",
+      "from": {
+        "$ref": "#/components/schemas/EquipmentCategory",
+        "description": "The equipment category of the exercise template.",
+        "example": "barbell"
+      },
+      "to": { "$ref": "#/components/schemas/EquipmentCategory" }
+    },
+    {
+      "id": "muscle-group-ref-siblings",
+      "why": "As for equipment_category.",
+      "op": "replace",
+      "pointer": "/components/schemas/CreateCustomExerciseRequestBody/properties/exercise/properties/muscle_group",
+      "from": {
+        "$ref": "#/components/schemas/MuscleGroup",
+        "description": "The muscle group of the exercise template.",
+        "example": "chest"
+      },
+      "to": { "$ref": "#/components/schemas/MuscleGroup" }
     }
   ]
 }

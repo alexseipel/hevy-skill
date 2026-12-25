@@ -3,9 +3,9 @@
 
     HEVY_API_KEY=... python3 verify_live.py
 
-No request it sends can write. Every read carries your key, and the `POST` and
-`PUT` probes that pin the `401` shape carry an invalid one, which authenticates
-nothing. The Hevy API cannot delete training data, so test data in a real
+No request it sends can write. Every read carries your key, and the `POST`,
+`PUT` and `DELETE` probes that pin the `401` shape carry an invalid one, which
+authenticates nothing. The Hevy API cannot delete training data, so test data in a real
 account is permanent.
 
 Every check names the claim it is testing, so a failure says which line of the
@@ -30,12 +30,22 @@ RATE_WINDOW_SECONDS = 300
 results: list[tuple[bool, str, str]] = []
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Fail on a redirect: following one sends the api-key header to the new host."""
+
+    def redirect_request(self, *args, **kwargs) -> None:
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def call(path: str, **params) -> tuple[int, object]:
     url = BASE + path + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(url, headers={"api-key": os.environ["HEVY_API_KEY"]})
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(req, timeout=30) as response:
+            with OPENER.open(req, timeout=30) as response:
                 raw = response.read().decode()
                 return response.status, (json.loads(raw) if raw.strip() else None)
         except urllib.error.HTTPError as exc:
@@ -65,7 +75,7 @@ def raw_call(path: str, key: str | None = None, method: str = "GET",
     """Status, content type and undecoded body, for claims about the body's shape.
 
     A wrong key is safe to send to a write route: it resolves to no account,
-    so nothing can be created (reference/observed.md#16-a-401-is-plain-text).
+    so nothing can be created (reference/observed.md#16-a-401-is-plain-text-for-a-key-and-json-for-a-token).
     """
     if bearer is not None:
         headers = {"Authorization": f"Bearer {bearer}"}
@@ -75,7 +85,7 @@ def raw_call(path: str, key: str | None = None, method: str = "GET",
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(BASE + path, headers=headers, data=body, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with OPENER.open(req, timeout=30) as response:
             return (response.status, response.headers.get("Content-Type", "") or "",
                     response.read().decode("utf-8", "replace").strip())
     except urllib.error.HTTPError as exc:
@@ -95,7 +105,7 @@ JSON_404 = [
     "/v1/body_measurements/1990-01-01",
 ]
 
-# All 24 operations bar the two that validate the body first, so "on every
+# All 28 operations bar the two that validate the body first, so "on every
 # route" is a measurement rather than an inference from one probe.
 NIL = "00000000-0000-0000-0000-000000000000"
 EVERY_ROUTE = [
@@ -115,6 +125,8 @@ EVERY_ROUTE = [
     ("GET", "/v1/body_measurements/1990-01-01"),
     ("PUT", "/v1/body_measurements/1990-01-01"),
     ("PUT", "/v1/body_measurements/1990-01-01/image"),
+    ("GET", "/v1/pinned_notes?pageSize=1"), ("POST", "/v1/pinned_notes"),
+    ("PUT", f"/v1/pinned_notes/{NIL}"), ("DELETE", f"/v1/pinned_notes/{NIL}"),
 ]
 
 # The two routes that validate the body first, with a body each accepts as
@@ -126,8 +138,19 @@ VALIDATES_BEFORE_AUTH = [
      b'"equipment_category":"barbell","muscle_group":"chest","other_muscles":[]}}'),
 ]
 
-# Row 19: named in Hevy's guides and not served, so a failure here means one shipped.
-DOCUMENTED_NOT_SERVED = ["/v1/pinned_notes", f"/v1/pinned_notes/{NIL}"]
+# The types objects.md lists for a template read, which the spec leaves as a bare string.
+TEMPLATE_TYPES = {"weight_reps", "reps_only", "duration", "distance_duration",
+                  "short_distance_weight", "bodyweight_weighted", "bodyweight_assisted",
+                  "floors_duration", "steps_duration"}
+
+
+def check_exercise_notes(kind: str, exercises: list[dict]) -> None:
+    """Row 24: `notes` is only the joined text of `pinned_notes`."""
+    check(f"every {kind} exercise carries a pinned_notes array", True,
+          all(isinstance(e.get("pinned_notes"), list) for e in exercises))
+    check(f"{kind} notes are pinned_notes joined by a blank line", True,
+          all((e.get("notes") or "") == "\n\n".join(
+              n["content"] for n in e.get("pinned_notes") or []) for e in exercises))
 
 
 def check(claim: str, expected, actual) -> None:
@@ -139,7 +162,7 @@ def allowed_methods(path: str) -> set[str]:
     req = urllib.request.Request(BASE + path, method="OPTIONS",
                                  headers={"api-key": os.environ["HEVY_API_KEY"]})
     try:
-        with urllib.request.urlopen(req, timeout=30) as response:
+        with OPENER.open(req, timeout=30) as response:
             allow = response.headers.get("Allow", "")
     except urllib.error.HTTPError as exc:
         allow = exc.headers.get("Allow", "") or ""
@@ -147,8 +170,9 @@ def allowed_methods(path: str) -> set[str]:
 
 
 def main() -> int:
-    if not os.environ.get("HEVY_API_KEY"):
-        sys.exit("HEVY_API_KEY is not set.")
+    # http.client would print a key holding a line break in the error it raises.
+    if not re.fullmatch(r"[\x21-\x7e]+", os.environ.get("HEVY_API_KEY", "")):
+        sys.exit("HEVY_API_KEY is not set, or holds a character no key can contain.")
 
     results.clear()
     user = call_dict("/v1/user/info").get("data", {})
@@ -161,7 +185,7 @@ def main() -> int:
 
     caps = {"/v1/workouts": 10, "/v1/workouts/events": 10, "/v1/routines": 10,
             "/v1/routine_folders": 10, "/v1/exercise_templates": 100,
-            "/v1/body_measurements": 10}
+            "/v1/body_measurements": 10, "/v1/pinned_notes": 100}
     for path, cap in caps.items():
         check(f"{path} accepts pageSize={cap}", 200, call(path, pageSize=cap)[0])
         check(f"{path} rejects pageSize={cap + 1}", 400, call(path, pageSize=cap + 1)[0])
@@ -174,6 +198,7 @@ def main() -> int:
                 "/v1/exercise_templates": ("exercise_templates", 100, {}),
                 "/v1/routine_folders": ("routine_folders", 10, {}),
                 "/v1/body_measurements": ("body_measurements", 10, {}),
+                "/v1/pinned_notes": ("pinned_notes", 100, {}),
                 "/v1/workouts/events": ("events", 10, epoch)}
     for path, (key, expected, extra) in defaults.items():
         _, body = call(path, **extra)
@@ -238,6 +263,7 @@ def main() -> int:
             exercise = workout["exercises"][0]
             check("workout exercises use superset_id", True, "superset_id" in exercise)
             check("workout exercises do not use supersets_id", False, "supersets_id" in exercise)
+            check_exercise_notes("workout", workout["exercises"])
 
     routines = call_dict("/v1/routines", pageSize=1)
     if routines.get("routines"):
@@ -247,6 +273,7 @@ def main() -> int:
         if rexes:
             rex = rexes[0]
             check("routine exercises use superset_id", True, "superset_id" in rex)
+            check_exercise_notes("routine", rexes)
             check("rest_seconds is present and integer or null", True,
                   "rest_seconds" in rex and
                   (rex["rest_seconds"] is None or type(rex["rest_seconds"]) is int))
@@ -265,6 +292,13 @@ def main() -> int:
             check(f"{label} template carries thumbnail_url as string or null", True,
                   "thumbnail_url" in entry and
                   (entry["thumbnail_url"] is None or isinstance(entry["thumbnail_url"], str)))
+
+    types: set = set()
+    pages = call_dict("/v1/exercise_templates", pageSize=100).get("page_count", 0)
+    for page in range(1, pages + 1):
+        batch = call_dict("/v1/exercise_templates", page=page, pageSize=100)
+        types |= {t.get("type") for t in batch.get("exercise_templates", [])}
+    check("every template type is one objects.md lists", set(), types - TEMPLATE_TYPES)
 
     if exercise:
         template_id = exercise["exercise_template_id"]
@@ -384,23 +418,25 @@ def main() -> int:
 
     # The Allow header is the server enumerating its own registered methods,
     # which settles "is there a hidden delete" more strongly than probing.
-    workout_methods = allowed_methods("/v1/workouts/00000000-0000-0000-0000-000000000000")
-    if workout_methods:
-        check("a workout allows GET, HEAD and PUT only",
-              {"GET", "HEAD", "PUT"}, workout_methods)
-    folder_methods = allowed_methods("/v1/routine_folders/1")
-    if folder_methods:
-        check("a folder can only be read", {"GET", "HEAD"}, folder_methods)
+    for path in ("/v1/workouts", "/v1/routines", "/v1/routine_folders"):
+        check(f"{path} can be listed and created", {"GET", "HEAD", "POST"}, allowed_methods(path))
+    for path in (f"/v1/workouts/{NIL}", f"/v1/routines/{NIL}", "/v1/body_measurements/1990-01-01"):
+        check(f"{path} can be read and updated, not deleted", {"GET", "HEAD", "PUT"},
+              allowed_methods(path))
+    for path in ("/v1/routine_folders/1", "/v1/exercise_templates/ZZZZZZZZ"):
+        check(f"{path} can only be read", {"GET", "HEAD"}, allowed_methods(path))
     check("workout images can only be added", {"POST"},
           allowed_methods(f"/v1/workouts/{NIL}/images"))
     check("a measurement image can only be replaced", {"PUT"},
           allowed_methods("/v1/body_measurements/1990-01-01/image"))
 
-    # Row 20: served but absent from the spec, and the one DELETE under /v1.
+    # Row 20: served but absent from the spec.
     check("the webhook subscription route allows GET, HEAD, POST and DELETE",
           {"GET", "HEAD", "POST", "DELETE"}, allowed_methods("/v1/webhook-subscription"))
-    for path in DOCUMENTED_NOT_SERVED:
-        check(f"{path} is documented but not served", set(), allowed_methods(path))
+    check("pinned notes can be listed and created", {"GET", "HEAD", "POST"},
+          allowed_methods("/v1/pinned_notes"))
+    check("a single pinned note can be changed and deleted, not read", {"PUT", "DELETE"},
+          allowed_methods(f"/v1/pinned_notes/{NIL}"))
 
     failed = [r for r in results if not r[0]]
     for ok, claim, detail in results:
