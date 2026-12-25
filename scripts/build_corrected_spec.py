@@ -5,6 +5,8 @@
     python3 scripts/build_corrected_spec.py --fetch    # re-pin upstream first, then rebuild
     python3 scripts/build_corrected_spec.py --check    # fail if the committed output is stale
 
+Exits 1 when a patch or the check fails, and 2 when Hevy could not be reached.
+
 Every patch asserts what it expects to find. A patch that no longer matches is
 not skipped: it stops the build and names itself, because the two things that
 cause it are Hevy fixing the bug and Hevy changing something else, and both
@@ -19,6 +21,7 @@ schema. Every patch here is a human assertion checked by `verify_live.py`.
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import sys
 import urllib.error
@@ -35,7 +38,11 @@ SPEC_URL = "https://developers.hevy.com/openapi.json"
 
 
 class PatchError(RuntimeError):
-    pass
+    """Upstream no longer looks the way a patch or the fetch expects."""
+
+
+class Unreachable(RuntimeError):
+    """No answer to judge, so nothing is known about upstream."""
 
 
 def unescape(token: str) -> str:
@@ -71,6 +78,21 @@ def apply_patch(document: dict, patch: dict) -> None:
             del matches[0]["schema"]["default"]
         return
 
+    if op == "add-parameter-schema":
+        for target in patch["operations"]:
+            method, route = target.split(" ")
+            operation = document["paths"][route][method.lower()]
+            matches = [p for p in operation.get("parameters", [])
+                       if p.get("name") == patch["parameter"]]
+            if len(matches) != 1:
+                raise PatchError(f"{pid}: found {len(matches)} '{patch['parameter']}' "
+                                 f"parameters on {target}")
+            if "schema" in matches[0]:
+                raise PatchError(f"{pid}: {target} already has a schema upstream. "
+                                 f"Hevy may have fixed this; re-check the patch.")
+            matches[0]["schema"] = dict(patch["value"])
+        return
+
     container, key = resolve(document, patch["pointer"])
 
     if op == "add":
@@ -86,6 +108,15 @@ def apply_patch(document: dict, patch: dict) -> None:
             raise PatchError(f"{pid}: expected {patch['from']!r} at '{patch['pointer']}', "
                              f"found {container[key]!r}")
         container[key] = patch["to"]
+
+    elif op == "remove":
+        if key not in container:
+            raise PatchError(f"{pid}: '{patch['pointer']}' is gone from upstream. "
+                             f"Hevy may have fixed this; re-check the patch.")
+        if container[key] != patch["from"]:
+            raise PatchError(f"{pid}: expected {patch['from']!r} at '{patch['pointer']}', "
+                             f"found {container[key]!r}")
+        del container[key]
 
     elif op == "rename-key":
         target = container.get(key)
@@ -120,8 +151,15 @@ def fetch_upstream() -> dict:
     """Download Hevy's OpenAPI document, failing loudly when it has moved."""
     try:
         with urllib.request.urlopen(SPEC_URL, timeout=30) as response:
-            document = json.load(response)
-    except (urllib.error.URLError, ValueError) as exc:
+            raw = response.read()
+    except (OSError, http.client.HTTPException) as exc:
+        if not isinstance(exc, urllib.error.HTTPError) or exc.code == 429 or exc.code >= 500:
+            raise Unreachable(f"no answer from {SPEC_URL}: {exc}") from None
+        raise PatchError(f"{SPEC_URL} answered {exc.code}. Hevy may have moved it; "
+                         f"find what its API reference loads now.") from None
+    try:
+        document = json.loads(raw)
+    except ValueError as exc:
         raise PatchError(f"could not read an OpenAPI document from {SPEC_URL}: {exc}. "
                          f"Hevy may have moved it; find what its API reference "
                          f"loads now.") from None
@@ -178,6 +216,9 @@ def main() -> int:
 
     try:
         rendered = build(args.fetch)
+    except Unreachable as exc:
+        print(f"\n{exc}. Try again later.", file=sys.stderr)
+        return 2
     except (PatchError, KeyError) as exc:
         print(f"\nPatch failed: {exc}", file=sys.stderr)
         print("Upstream changed. Re-verify with skills/hevy-api/scripts/verify_live.py, "

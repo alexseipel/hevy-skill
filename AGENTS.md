@@ -38,9 +38,9 @@ is copied to a user's machine, so it earns its place there or it moves.
 `description`, `license`, `compatibility`, `metadata`, `allowed-tools`. These
 skills use three of them.
 
-Portability is the point. Codex scans `.agents/skills`, Claude Code
-`.claude/skills`, Cursor `.cursor/skills` and Gemini CLI `.gemini/skills`, so a
-repository wired to one vendor is invisible to the rest.
+Portability is the point. Codex, Cursor and Gemini CLI scan `.agents/skills`,
+and Claude Code scans `.claude/skills`. Cursor and Gemini CLI also read
+directories of their own, which the mirrors serve.
 
 Host extensions such as `context: fork` or `argument-hint` are worse, because
 packaging for claude.ai or the Skills API fails on them.
@@ -63,7 +63,11 @@ user's behalf.
    `curl` and the real response shape.
 4. Add the subcommand to `scripts/hevy.py`, with `help` set to the method and
    path verbatim, because `check_coverage.py` reads it.
-5. Run both checks.
+5. Add a row to `EVERY_ROUTE` in `scripts/verify_live.py`, and an offline test
+   for the command.
+6. Update the counts in `README.md`, `SKILL.md` and `reference/auth.md`, and add
+   a line to `CHANGELOG.md`.
+7. Run the checks below.
 
 **Behaviour the spec does not document is marked as observed**, with the date
 and how it was found. `reference/observed.md` is where a correction goes, and
@@ -87,7 +91,19 @@ python3 scripts/build_corrected_spec.py --check
 python3 -m unittest discover -s tests
 ```
 
-All four run in CI. `check_coverage.py` fails on any operation missing from the
-documentation, the client or the command line, so an endpoint added to one and
-forgotten in the others does not merge. The tests cover the client's own logic
-offline: summary arithmetic, sync paths, guard rails.
+All four run in CI and have to pass before a merge. `check_coverage.py` fails on
+any operation missing from the documentation, the client or the command line, so
+an endpoint added to one and forgotten in the others does not merge. The tests
+cover the client's own logic offline: summary arithmetic, sync paths, guard
+rails.
+
+CI also lints `openapi.corrected.json` with Redocly and generates TypeScript
+types from it, both at pinned versions. `.github/workflows/drift.yml` runs once a
+week outside the merge gate. It opens an issue when Hevy's document changed.
+
+## Releasing
+
+1. Set the version in both places in `.claude-plugin/marketplace.json`.
+2. Date the section in `CHANGELOG.md`.
+3. After the merge, tag `main` as `vX.Y.Z` and publish a GitHub release with that
+   section as its text.

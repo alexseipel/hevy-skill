@@ -85,6 +85,46 @@ class CorrectedSpecTest(unittest.TestCase):
         with self.assertRaisesRegex(builder.PatchError, "measurement-id.*already exists"):
             builder.apply_patch(upstream, patches["measurement-id"])
 
+    def test_the_corrected_spec_is_one_a_code_generator_accepts(self):
+        """Upstream breaks each of these rules, and generators crash on them.
+        CI lints the whole document as well."""
+        types = {"array", "boolean", "integer", "number", "object", "string"}
+
+        def walk(node, where, is_schema_map=False):
+            if isinstance(node, list):
+                for index, item in enumerate(node):
+                    walk(item, f"{where}/{index}")
+            elif isinstance(node, dict):
+                if not is_schema_map:
+                    if isinstance(node.get("type"), str) and "in" not in node:
+                        self.assertIn(node["type"], types | {"apiKey", "oauth2", "http"}, where)
+                    if "$ref" in node:
+                        self.assertEqual(list(node), ["$ref"], where)
+                    if node.get("type") == "object" and "required" in node:
+                        self.assertIsInstance(node["required"], list, where)
+                for key, value in node.items():
+                    if key not in ("example", "enum", "default"):
+                        walk(value, f"{where}/{key}", key == "properties")
+
+        document = self.build()
+        walk(document, "")
+        for route, item in document["paths"].items():
+            for method, operation in item.items():
+                for parameter in operation.get("parameters", []):
+                    self.assertIn("schema", parameter, f"{method} {route} {parameter['name']}")
+
+    def test_the_generator_patches_stop_when_upstream_fixes_them(self):
+        patches = {p["id"]: p for p in json.loads(builder.PATCHES.read_text())["patches"]}
+        upstream = json.loads(builder.UPSTREAM.read_text())
+        exercise = upstream["components"]["schemas"]["CreateCustomExerciseRequestBody"]["properties"]["exercise"]
+        del exercise["required"]
+        with self.assertRaisesRegex(builder.PatchError, "required-flag.*gone from upstream"):
+            builder.apply_patch(upstream, patches["custom-exercise-required-flag"])
+        note = upstream["paths"]["/v1/pinned_notes/{noteId}"]["delete"]["parameters"][0]
+        note["schema"] = {"type": "string"}
+        with self.assertRaisesRegex(builder.PatchError, "note-id-schema.*already has a schema"):
+            builder.apply_patch(upstream, patches["note-id-schema"])
+
     def test_upstream_already_declares_its_server_and_both_security_schemes(self):
         """The four patches that added these went when Hevy did it, and a
         regression upstream should fail here rather than in a generated client."""
@@ -107,6 +147,18 @@ class CorrectedSpecTest(unittest.TestCase):
         with mock.patch.object(builder.urllib.request, "urlopen", return_value=not_a_spec):
             with self.assertRaisesRegex(builder.PatchError, "OpenAPI document"):
                 builder.fetch_upstream()
+
+    def test_an_outage_is_not_reported_as_a_changed_document(self):
+        """The drift job opens a public issue on exit 1, and not on exit 2."""
+        busy = urllib.error.HTTPError(builder.SPEC_URL, 503, "Unavailable", None,
+                                      io.BytesIO(b""))
+        self.addCleanup(busy.close)
+        for failure in (TimeoutError("timed out"), urllib.error.URLError("no route"), busy):
+            with self.subTest(failure=type(failure).__name__), \
+                 mock.patch.object(builder.urllib.request, "urlopen", side_effect=failure), \
+                 mock.patch.object(builder.sys, "argv", ["build", "--fetch"]), \
+                 contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(builder.main(), 2)
 
     def test_fetch_rebuilds_from_the_downloaded_spec(self):
         upstream = json.loads(builder.UPSTREAM.read_text())
@@ -161,6 +213,25 @@ class FrontmatterYamlTest(unittest.TestCase):
     def test_a_url_is_accepted(self):
         """The separator is a colon and a space, so :// carries no ambiguity."""
         self.assertEqual(self.run_rule(frontmatter("homepage: https://a.example")), [])
+
+
+class ScriptLinkTest(unittest.TestCase):
+    """Scripts cite headings in the reference files, where no link checker looks."""
+
+    def scan(self, text: str) -> list[str]:
+        validate.failures.clear()
+        with tempfile.NamedTemporaryFile("w", suffix=".py", dir=ROOT) as handle:
+            handle.write(text)
+            handle.flush()
+            validate.check_script_anchors(pathlib.Path(handle.name))
+        return list(validate.failures)
+
+    def test_a_renamed_heading_is_caught(self):
+        # Split, or this file would fail the check it is testing.
+        self.assertEqual(len(self.scan("# observed.md" + "#no-such-heading")), 1)
+
+    def test_a_current_heading_passes(self):
+        self.assertEqual(self.scan("# reference/observed.md" + "#write-behaviour"), [])
 
 
 class SecretScanTest(unittest.TestCase):

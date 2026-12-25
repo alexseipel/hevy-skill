@@ -30,7 +30,7 @@ The result is wrapped in `data`, which no other route does.
 | `is_pro` | boolean | whether the account has an active Hevy Pro subscription |
 
 These fields are documented in the current [UserInfo schema](../openapi.json)
-and were checked live on 2026-11-18 with `scripts/verify_live.py`.
+and were checked live on 2026-12-25 with `scripts/verify_live.py`.
 
 `404` is the documented failure, and a wrong credential gives `401` before
 that. An OAuth app needs the `read-profile` scope here ([auth.md](auth.md#scopes)).

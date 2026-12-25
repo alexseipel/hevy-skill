@@ -1,9 +1,8 @@
 # Recipes
 
-The API answers one resource at a time, so anything people ask for spans
-several calls and joins client-side. Each recipe is implemented in
-[../scripts/hevy.py](../scripts/hevy.py): read the algorithm here, call the
-command when a shell is available.
+Anything people ask for spans several calls and joins client-side. Each recipe is implemented in
+[../scripts/hevy.py](../scripts/hevy.py): call the command when a shell is
+available.
 
 ## Finding an exercise by name
 
@@ -30,8 +29,9 @@ Volume, set counts and a muscle-group split are computed here, not returned.
 1. Walk `/v1/workouts` newest first, stopping at the first page whose last
    workout starts before the window ([observed.md](observed.md#ordering-which-the-spec-never-states)).
 2. Join each exercise to the cached catalogue on `exercise_template_id` to get
-   `primary_muscle_group`.
-3. Sum `weight_kg * reps` per set, skipping `type: "warmup"`.
+   `primary_muscle_group` and `type`. Fetch an id it lacks on its own.
+3. Sum `weight_kg * reps` per set, skipping `type: "warmup"` and every exercise
+   whose template type is `bodyweight_assisted`.
 4. Page `/v1/body_measurements` and take the newest and oldest inside the
    window.
 
@@ -41,6 +41,10 @@ python3 scripts/hevy.py summary --weeks 4 --unit lb
 ```
 
 **Skip warmup sets from volume.** Including them inflates it by roughly a fifth.
+
+**Assistance is not load.** The summary counts those sets as `assisted_sets` and
+adds nothing to the volume. Bodyweight is never included
+([objects.md](objects.md#exercise-types)).
 
 **Say what unit the figures are in.** The API answers in kilograms. Read
 `weight_unit` from `/v1/user/info` for the account preference
@@ -62,15 +66,10 @@ reports half the dumbbell volume it did.
 needs a rack carrying half-increments. Its absence says nothing, and most
 accounts never produce one, so treat the convention as unknown.
 
-One weak hint: a movement logged both with a barbell and with dumbbells shows
-the dumbbell figure near half its barbell counterpart, which is arithmetically
-what logging one hand does. The two lifts differ anyway, so it settles nothing.
-
 **Say which convention a number assumes, and ask when it matters.** Reporting
 "31,000 kg of volume, counting dumbbell weights as logged" lets the user catch a
 mismatch at once. It matters for a volume figure, a muscle-group split, or a
-dumbbell lift compared against anything else. Trends survive either convention,
-since halving every entry leaves the curve's shape alone.
+dumbbell lift compared against anything else. Trends survive either convention.
 
 **Never correct it yourself.** Do not double a weight, adjust a summary, or
 rewrite the sets. The convention is theirs to name, and changing history means a
@@ -121,11 +120,33 @@ become `null`, and a live update confirmed it. `PUT /v1/workouts/{workoutId}`
 and `PUT /v1/routines/{routineId}` drop omitted exercises the same way,
 verified live ([observed.md](observed.md#write-behaviour)).
 
-Read the object, change the one field, strip the keys only reads carry, send it
-back. For a workout or routine that is `index` on every set, `index` and
-`title` on every exercise, `media` on a workout and any null `rep_range`.
-Unrecognized keys are a `400` there, while the measurement route ignores them
-([observed.md](observed.md#write-behaviour)).
+Read the object, turn it into a write body, change the one field, send it back.
+The client does the second step:
+
+```bash
+python3 scripts/hevy.py workout "$WORKOUT_ID" --as-body > workout.json
+# edit workout.json, then:
+python3 scripts/hevy.py update-workout "$WORKOUT_ID" workout.json --yes
+```
+
+`routine --as-body` and `update-routine` work the same way. In another
+language, make these changes to what you read:
+
+| Where | Change |
+| ----- | ------ |
+| workout or routine | drop `id`, `routine_id`, `media`, `created_at`, `updated_at` |
+| every exercise | drop `index`, `title` and `notes`, and cut each `pinned_notes` entry to its `content` |
+| every set | drop `index`, and `rep_range` when it is `null` |
+| the result | wrap it in `workout` or `routine` |
+
+**Two fields never come back from a read**, so no conversion keeps them. Ask
+whether the workout is private and add `"is_private": true` if it is. Add a
+routine's own `notes` again if it had any. An exercise without sets disappears
+too.
+
+**Change a note in `pinned_notes`.** A `notes` string beside it is ignored, and
+an exercise sent with neither field loses its notes
+([objects.md](objects.md#notes-on-an-exercise)).
 
 The client refuses a write without `--yes`, because a mistake is permanent.
 
@@ -146,18 +167,10 @@ WHERE exercise_template_id = '79D0BB3A'   -- Bench Press (Barbell)
 GROUP BY month ORDER BY month DESC;
 ```
 
-**Filter on `exercise_template_id`, never on `exercise_title`.** A title looks
-like the obvious key and is not one. `LIKE 'Bench Press%'` matches six
-templates, mixing barbell with dumbbell and with the close-grip variant Hevy
-files under triceps, so `MAX()` returns a number belonging to no exercise.
-Widening to `%Bench Press%` reaches fourteen, adding every incline and decline.
-Titles drift too ([observed.md](observed.md#an-exercise-title-is-a-display-name-not-an-identity)).
-
-Look the id up first:
-
-```bash
-python3 scripts/hevy.py templates --search "bench press"
-```
+**Filter on `exercise_template_id`, never on `exercise_title`.**
+`LIKE 'Bench Press%'` matches six templates, mixing barbell with dumbbell and
+with the close-grip variant Hevy files under triceps, so `MAX()` returns a
+number belonging to no exercise. Titles drift too ([observed.md](observed.md#an-exercise-title-is-a-display-name-not-an-identity)).
 
 To compare variants rather than pick one, group by the id and label with the
 title:
@@ -176,5 +189,13 @@ ten reps. Filter warmup sets out of anything measuring volume or effort. Every
 weight column is kilograms, as the API returns them
 ([objects.md](objects.md#units)).
 
-**The mirror is never authoritative for writes.** It is derived, disposable and
-rebuildable with `hevy.py sync --full`, which is what makes querying it safe.
+**`volume_kg` multiplies whatever `weight_kg` holds.** On an assisted exercise
+that is help rather than load, and the mirror stores no exercise type, so
+exclude those template ids by hand:
+
+```bash
+python3 scripts/hevy.py templates --all | jq -r '.[] | select(.type == "bodyweight_assisted") | .id'
+```
+
+**The mirror is never authoritative for writes.** It is a copy, rebuilt with
+`hevy.py sync --full`.

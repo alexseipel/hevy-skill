@@ -3,10 +3,10 @@
   "info": {
     "title": "Hevy Public API Docs",
     "version": "0.0.1",
-    "description": "CORRECTED COPY. 14 corrections from live observations: read behaviour last checked on 2026-11-18, write responses last observed on 2026-11-18. The upstream document is openapi.json, reviewed on 2026-11-18, and the corrections are listed in spec-patches.json and reference/observed.md.",
-    "x-reads-verified-at": "2026-11-18",
+    "description": "CORRECTED COPY. 26 corrections from live observations: read behaviour last checked on 2026-12-25, write responses last observed on 2026-11-18. The upstream document is openapi.json, reviewed on 2026-12-25, and the corrections are listed in spec-patches.json and reference/observed.md.",
+    "x-reads-verified-at": "2026-12-25",
     "x-writes-verified-at": "2026-11-18",
-    "x-upstream-checked-at": "2026-11-18",
+    "x-upstream-checked-at": "2026-12-25",
     "x-corrections-source": "spec-patches.json",
     "x-upstream": {
       "source": "https://developers.hevy.com/openapi.json",
@@ -112,8 +112,16 @@
           "notes": {
             "type": "string",
             "nullable": true,
-            "description": "Additional notes for the exercise.",
+            "deprecated": true,
+            "description": "Saved as a single note on the exercise. Ignored when pinned_notes is sent. Use pinned_notes instead.",
             "example": "Felt good today. Form was on point."
+          },
+          "pinned_notes": {
+            "type": "array",
+            "description": "The notes on this exercise in this workout, in order. Replaces all of the exercise's notes; an empty array removes them.",
+            "items": {
+              "$ref": "#/components/schemas/ExerciseNoteInput"
+            }
           },
           "sets": {
             "type": "array",
@@ -261,8 +269,16 @@
           "notes": {
             "type": "string",
             "nullable": true,
-            "description": "Additional notes for the exercise.",
+            "deprecated": true,
+            "description": "Saved as a single note on the exercise. Ignored when pinned_notes is sent. Use pinned_notes instead.",
             "example": "Stay slow and controlled."
+          },
+          "pinned_notes": {
+            "type": "array",
+            "description": "The notes pinned to this exercise in this routine, in order.",
+            "items": {
+              "$ref": "#/components/schemas/ExerciseNoteInput"
+            }
           },
           "sets": {
             "type": "array",
@@ -392,8 +408,16 @@
           "notes": {
             "type": "string",
             "nullable": true,
-            "description": "Additional notes for the exercise.",
+            "deprecated": true,
+            "description": "Saved as a single note on the exercise. Ignored when pinned_notes is sent. Use pinned_notes instead.",
             "example": "Stay slow and controlled."
+          },
+          "pinned_notes": {
+            "type": "array",
+            "description": "The notes pinned to this exercise in this routine, in order. Replaces all of the exercise's notes; an empty array removes them.",
+            "items": {
+              "$ref": "#/components/schemas/ExerciseNoteInput"
+            }
           },
           "sets": {
             "type": "array",
@@ -557,7 +581,7 @@
           "id": {
             "type": "integer",
             "readOnly": true,
-            "description": "Server-assigned id. Absent from the spec, and rejected by PUT.",
+            "description": "Server-assigned id. Absent from the spec, and ignored by PUT.",
             "example": 10000001
           },
           "created_at": {
@@ -818,7 +842,7 @@
         }
       },
       "CustomExerciseType": {
-        "type": "enum",
+        "type": "string",
         "enum": [
           "weight_reps",
           "reps_only",
@@ -832,7 +856,7 @@
         "example": "weight_reps"
       },
       "MuscleGroup": {
-        "type": "enum",
+        "type": "string",
         "enum": [
           "abdominals",
           "shoulders",
@@ -858,7 +882,7 @@
         "example": "chest"
       },
       "EquipmentCategory": {
-        "type": "enum",
+        "type": "string",
         "enum": [
           "none",
           "barbell",
@@ -922,7 +946,6 @@
         "type": "object",
         "properties": {
           "exercise": {
-            "required": true,
             "type": "object",
             "properties": {
               "title": {
@@ -934,14 +957,10 @@
                 "$ref": "#/components/schemas/CustomExerciseType"
               },
               "equipment_category": {
-                "$ref": "#/components/schemas/EquipmentCategory",
-                "description": "The equipment category of the exercise template.",
-                "example": "barbell"
+                "$ref": "#/components/schemas/EquipmentCategory"
               },
               "muscle_group": {
-                "$ref": "#/components/schemas/MuscleGroup",
-                "description": "The muscle group of the exercise template.",
-                "example": "chest"
+                "$ref": "#/components/schemas/MuscleGroup"
               },
               "other_muscles": {
                 "type": "array",
@@ -953,6 +972,120 @@
                   "biceps",
                   "triceps"
                 ]
+              }
+            }
+          }
+        },
+        "required": [
+          "exercise"
+        ]
+      },
+      "ExerciseNote": {
+        "type": "object",
+        "description": "A note on an exercise in a workout or routine. Notes are recreated with new IDs whenever their workout or routine is updated.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "example": "7c0e5c8e-4c2f-4a59-9b0e-0f6c2a3b4d5e"
+          },
+          "content": {
+            "type": "string",
+            "example": "Elbows tucked, pause on the chest."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "ISO 8601 timestamp of when the note was created.",
+            "example": "2024-08-14T12:00:00.000Z"
+          }
+        }
+      },
+      "ExerciseNoteInput": {
+        "type": "object",
+        "required": [
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 10000,
+            "example": "Elbows tucked, pause on the chest."
+          }
+        }
+      },
+      "PinnedNote": {
+        "type": "object",
+        "description": "A note pinned to an exercise template. Hevy shows it on that exercise in workouts, routines and the exercise details.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The pinned note ID.",
+            "example": "7c0e5c8e-4c2f-4a59-9b0e-0f6c2a3b4d5e"
+          },
+          "exercise_template_id": {
+            "type": "string",
+            "description": "The ID of the exercise template the note is pinned to.",
+            "example": "79D0BB3A"
+          },
+          "content": {
+            "type": "string",
+            "description": "The text of the note.",
+            "example": "Elbows tucked, pause on the chest."
+          },
+          "created_at": {
+            "type": "string",
+            "description": "ISO 8601 timestamp of when the note was created.",
+            "example": "2024-08-14T12:00:00.000Z"
+          }
+        }
+      },
+      "PostPinnedNoteRequestBody": {
+        "type": "object",
+        "required": [
+          "pinned_note"
+        ],
+        "properties": {
+          "pinned_note": {
+            "type": "object",
+            "required": [
+              "exercise_template_id",
+              "content"
+            ],
+            "properties": {
+              "exercise_template_id": {
+                "type": "string",
+                "description": "The ID of a Hevy or custom exercise template on the account.",
+                "example": "79D0BB3A"
+              },
+              "content": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 10000,
+                "example": "Elbows tucked, pause on the chest."
+              }
+            }
+          }
+        }
+      },
+      "PutPinnedNoteRequestBody": {
+        "type": "object",
+        "required": [
+          "pinned_note"
+        ],
+        "properties": {
+          "pinned_note": {
+            "type": "object",
+            "required": [
+              "content"
+            ],
+            "properties": {
+              "content": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 10000,
+                "example": "Elbows tucked, two-second pause on the chest."
               }
             }
           }
@@ -1041,8 +1174,16 @@
                 "notes": {
                   "type": "string",
                   "nullable": true,
-                  "description": "Routine notes on the exercise",
+                  "deprecated": true,
+                  "description": "All of the exercise's pinned_notes joined into one string, oldest first. Kept for older integrations; use pinned_notes instead.",
                   "example": "Focus on form. Go down to 90 degrees."
+                },
+                "pinned_notes": {
+                  "type": "array",
+                  "description": "The notes pinned to this exercise in this routine, oldest first. Their IDs change every time the routine is updated.",
+                  "items": {
+                    "$ref": "#/components/schemas/ExerciseNote"
+                  }
                 },
                 "exercise_template_id": {
                   "type": "string",
@@ -1280,8 +1421,16 @@
                 "notes": {
                   "type": "string",
                   "nullable": true,
-                  "description": "Notes on the exercise",
+                  "deprecated": true,
+                  "description": "All of the exercise's pinned_notes joined into one string, oldest first. Kept for older integrations; use pinned_notes instead.",
                   "example": "Paid closer attention to form today. Felt great!"
+                },
+                "pinned_notes": {
+                  "type": "array",
+                  "description": "The notes on this exercise in this workout, oldest first. Their IDs change every time the workout is updated.",
+                  "items": {
+                    "$ref": "#/components/schemas/ExerciseNote"
+                  }
                 },
                 "exercise_template_id": {
                   "type": "string",
@@ -1644,7 +1793,10 @@
             "name": "workoutId",
             "in": "path",
             "description": "The id of the workout",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1681,7 +1833,10 @@
             "in": "path",
             "name": "workoutId",
             "description": "The id of the workout",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -1772,7 +1927,10 @@
             "in": "path",
             "name": "workoutId",
             "description": "The id of the workout",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -1981,7 +2139,10 @@
             "in": "path",
             "name": "routineId",
             "description": "The id of the routine",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2043,7 +2204,10 @@
             "in": "path",
             "name": "routineId",
             "description": "The id of the routine",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -2262,7 +2426,10 @@
             "name": "exerciseTemplateId",
             "in": "path",
             "description": "The id of the exercise template",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2415,7 +2582,10 @@
             "name": "folderId",
             "in": "path",
             "description": "The id of the routine folder",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -2454,7 +2624,10 @@
             "in": "path",
             "name": "exerciseTemplateId",
             "description": "The id of the exercise template",
-            "required": true
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "in": "query",
@@ -2804,6 +2977,205 @@
           },
           "415": {
             "description": "The Content-Type is not image/jpeg, image/png or image/webp"
+          }
+        }
+      }
+    },
+    "/v1/pinned_notes": {
+      "get": {
+        "summary": "Get a paginated list of the notes the user pinned to exercise templates, oldest first. Notes on workout and routine exercises are returned with their workout or routine.",
+        "tags": [
+          "PinnedNotes"
+        ],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "page",
+            "schema": {
+              "type": "integer",
+              "default": 1
+            },
+            "description": "Page number (Must be 1 or greater)"
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "schema": {
+              "type": "integer",
+              "default": 100,
+              "maximum": 100
+            },
+            "description": "Number of items on the requested page (Max 100)"
+          },
+          {
+            "in": "query",
+            "name": "exercise_template_id",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Only return the pinned notes of this exercise template",
+            "example": "79D0BB3A"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A paginated list of pinned notes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer",
+                      "example": 1,
+                      "description": "Current page number"
+                    },
+                    "page_count": {
+                      "type": "integer",
+                      "example": 1,
+                      "description": "Total number of pages"
+                    },
+                    "pinned_notes": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PinnedNote"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid page or pageSize"
+          }
+        }
+      },
+      "post": {
+        "summary": "Pin a note to an exercise template",
+        "tags": [
+          "PinnedNotes"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostPinnedNoteRequestBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The pinned note was created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinnedNote"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body, or the exercise template doesn't exist on the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/pinned_notes/{noteId}": {
+      "put": {
+        "summary": "Update the content of a pinned note",
+        "tags": [
+          "PinnedNotes"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "noteId",
+            "description": "The id of the pinned note",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutPinnedNoteRequestBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The pinned note was updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PinnedNote"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Pinned note not found"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete a pinned note",
+        "tags": [
+          "PinnedNotes"
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "noteId",
+            "description": "The id of the pinned note",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The pinned note was deleted"
+          },
+          "404": {
+            "description": "Pinned note not found"
           }
         }
       }

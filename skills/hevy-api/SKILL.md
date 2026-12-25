@@ -1,6 +1,6 @@
 ---
 name: hevy-api
-description: "Call the Hevy REST API at api.hevyapp.com from any language: workouts, routines, routine folders, exercise templates, exercise history, body measurements, user info. Covers all 24 endpoints under /v1, the api-key header, OAuth bearer tokens, scopes and webhooks, rate limits, pageSize caps, the workout-events sync feed, and the set and exercise shapes routines and workouts share. Use when reading or writing Hevy training data, syncing a workout cache, creating routines or custom exercises, importing gym logs, building a Hevy OAuth app, or debugging a Hevy API response."
+description: "Call the Hevy REST API at api.hevyapp.com from any language: workouts, routines, routine folders, exercise templates, exercise history, pinned notes, body measurements, user info. Covers all 28 endpoints under /v1, the api-key header, OAuth bearer tokens, scopes and webhooks, rate limits, pageSize caps, the workout-events sync feed, and the set and exercise shapes routines and workouts share. Use when reading or writing Hevy training data, syncing a workout cache, creating routines or custom exercises, importing gym logs, building a Hevy OAuth app, or debugging a Hevy API response."
 license: MIT
 ---
 
@@ -28,7 +28,7 @@ Never put the key in a URL, a source file or a committed fixture.
 
 ## The endpoints
 
-All 24, grouped by resource. Every one accepts either credential.
+All 28, grouped by resource. Every one accepts either credential.
 
 ### [Workouts](reference/workouts.md)
 
@@ -68,6 +68,15 @@ All 24, grouped by resource. Every one accepts either credential.
 | GET    | `/v1/exercise_templates/{exerciseTemplateId}` | an `ExerciseTemplate`                   |
 | GET    | `/v1/exercise_history/{exerciseTemplateId}` | `{exercise_history[]}`                    |
 
+### [Pinned notes](reference/pinned-notes.md)
+
+| Method | Path                         | Returns                               |
+| ------ | ---------------------------- | ------------------------------------- |
+| GET    | `/v1/pinned_notes`           | `{page, page_count, pinned_notes[]}`  |
+| POST   | `/v1/pinned_notes`           | `201`, a `PinnedNote`                 |
+| PUT    | `/v1/pinned_notes/{noteId}`  | `200`, a `PinnedNote`                 |
+| DELETE | `/v1/pinned_notes/{noteId}`  | `204`, empty body                     |
+
 ### [Body measurements](reference/measurements.md)
 
 | Method | Path                          | Returns                                   |
@@ -98,16 +107,16 @@ route:
 | `/v1/routine_folders`    | 10               | 10      |
 | `/v1/exercise_templates` | 100              | 100     |
 | `/v1/body_measurements`  | 10               | 10      |
+| `/v1/pinned_notes`       | 100              | 100     |
 
-Send `pageSize` explicitly. These defaults come from the spec fetched on
-2026-11-18 ([reference/observed.md](reference/observed.md#4-page-size-defaults)).
+Send `pageSize` explicitly. The defaults have changed before
+([reference/observed.md](reference/observed.md#4-page-size-defaults)).
 
 Exceeding the cap returns `400`, and `page=0` returns page 1. Loop while
 `page <= page_count`, reading `page_count` from the first response.
 
-**A page past the last answers `200` with an empty array.** It was a `404`
-when checked on 2026-10-27, so a loop that stops on `404` no longer stops.
-Observed 2026-11-18, not documented
+**A page past the last answers `200` with an empty array**, so a loop that waits
+for a `404` never stops. Observed 2026-12-25, not documented
 ([reference/observed.md](reference/observed.md#5-and-6-page-bounds)).
 
 ## Rate limits
@@ -119,6 +128,7 @@ Observed 2026-11-18, not documented
 | `POST /v1/routines`            | 40 per 5 minutes    | account     |
 | `PUT /v1/routines/{routineId}` | 20 per 5 minutes    | account     |
 | `POST /v1/routine_folders`     | 20 per 5 minutes    | account     |
+| `POST /v1/pinned_notes`        | 100 per 5 minutes   | account     |
 | the two image routes together  | 100 per 24 hours    | account     |
 
 These are [Hevy's published limits](https://developers.hevy.com/rate-limits),
@@ -137,7 +147,7 @@ Hevy also asks for scheduled fetches on a random minute, not `xx:00`.
 | 401    | everywhere                                   | missing or wrong credential, after body validation on two POSTs |
 | 403    | `POST /v1/routines`                          | `{"error": "routine-limit-exceeded", "message": …}`, free accounts only |
 | 403    | `POST /v1/exercise_templates`                | `{"error": "exceeds-custom-exercise-limit", "message": …}`, free accounts only |
-| 404    | single-item GETs, `PUT /v1/routines/{id}`    | no such item, or it belongs to another account      |
+| 404    | single-item GETs, `PUT` on a routine, measurement or note, `DELETE` on a note, image uploads | no such item, or it belongs to another account |
 | 409    | `POST /v1/body_measurements`                 | a measurement already exists for that date          |
 | 413    | the two image routes                         | an image over 10 MB                                 |
 | 415    | the two image routes                         | a `Content-Type` other than JPEG, PNG or WebP       |
@@ -147,12 +157,11 @@ Hevy also asks for scheduled fetches on a random minute, not `xx:00`.
 **An error body is not reliably JSON.** A wrong key's `401` is the plain string
 `InvalidApiKey` as `text/html`, a wrong token's is JSON, three `404`s are
 plain text and the `413` is an HTML page. Read the status first, the body as
-text. Observed
-2026-11-18, not documented
+text. Observed 2026-12-25, the `413` on 2026-11-18, not documented
 ([reference/observed.md](reference/observed.md#17-a-404-body-is-plain-text-on-three-routes)).
 
 **`GET /v1/exercise_history/{id}` answers `200` and an empty array for an
-unknown id**, not the `404` every other path-id route gives, so a wrong id
+unknown id**, not the `404` of every other single-item GET, so a wrong id
 reads as an exercise never trained
 ([reference/observed.md](reference/observed.md#an-unknown-id-is-not-always-a-404)).
 
@@ -177,9 +186,18 @@ titles against `/v1/exercise_templates` and cache the mapping. Sets order by
 array position, not by an index you send. There is no search route
 ([reference/recipes.md](reference/recipes.md)).
 
-**Updating a workout** takes the create body and replaces the workout. Verified
-live: two exercises in, an update carrying one, one left. Send the complete
-exercise list every time.
+**Updating a workout or routine replaces it.** An exercise left out is gone, and
+one sent without its notes loses them. A read is rejected as it is, so start
+from a converted one:
+
+```bash
+python3 scripts/hevy.py workout "$ID" --as-body > workout.json   # or: routine
+```
+
+The rules behind it, for other languages, are in
+[reference/recipes.md](reference/recipes.md#editing-without-losing-data).
+**Ask whether the workout is private**: no read says so, and `is_private`
+defaults to `false`.
 
 **Updating a measurement** is sharper: `PUT /v1/body_measurements/{date}` sets
 every omitted field to `null`. Read, merge, send the whole object back.
@@ -192,9 +210,11 @@ every omitted field to `null`. Read, merge, send the whole object back.
 - **Workout writes answer with an array, routine writes with an object.** Read
   `body.workout[0]` and `body.routine`
   ([reference/observed.md](reference/observed.md#11-writes-answer-with-the-object-wrapped-and-in-an-array)).
-- **A read cannot be written back untouched.** Strip `index` from every set,
-  `index` and `title` from every exercise, `media` from a workout and a null
-  `rep_range` from a routine set, or the `PUT` is a `400`.
+- **`notes` on an exercise is deprecated.** Write `pinned_notes`, an array of
+  `{"content": "…"}`. When both are sent, `notes` is ignored
+  ([reference/objects.md](reference/objects.md#notes-on-an-exercise)).
+- **On an assisted exercise `weight_kg` is the help received**, so it never
+  counts as volume ([reference/objects.md](reference/objects.md#exercise-types)).
 - **`rpe` accepts only `6, 7, 7.5, 8, 8.5, 9, 9.5, 10`** or `null`.
 - **Reading a template gives `equipment`**, while creating one takes
   `equipment_category`.
@@ -205,12 +225,9 @@ every omitted field to `null`. Read, merge, send the whole object back.
   pair of 10 kg dumbbells goes in as 20 kg. People log one hand instead and
   nothing distinguishes them, so such an account understates its volume
   ([reference/recipes.md](reference/recipes.md#dumbbell-weight-is-the-total-and-nothing-enforces-it)).
-- **No hidden route deletes training data either**: every resource's `Allow`
-  header lists `GET`, `HEAD`, `POST` and `PUT` only. Deleting stays a job for
-  the Hevy app
+- **No hidden route deletes training data either.** Pinned notes can be deleted,
+  the rest only in the Hevy app
   ([reference/observed.md](reference/observed.md#no-delete-route-for-training-data)).
-- **Hevy's guides name four pinned-note routes the API answers `404` on**
-  ([reference/observed.md](reference/observed.md#19-the-guides-name-routes-the-api-does-not-serve)).
 - **An image upload sends the raw file as the body**, not JSON or multipart
   ([reference/workouts.md](reference/workouts.md#post-v1workoutsworkoutidimages)).
 - **A write can reach the mobile app late**, showing in the web interface while
@@ -226,8 +243,7 @@ every omitted field to `null`. Read, merge, send the whole object back.
 - **The API does not enforce the 150-set cap** in Hevy's help centre: 151 sets
   were accepted. Stay under it anyway
   ([reference/observed.md](reference/observed.md#the-150-set-cap-is-not-enforced)).
-- **The API changes without notice.** Between 2026-10-27 and 2026-11-18 the
-  spec moved and a `404` became a `200`, under an unchanged `info.version`. Pin
+- **The API changes without notice**, under an unchanged `info.version`. Pin
   behaviour with tests.
 
 ## The local mirror is off, and stays off unless asked
@@ -284,6 +300,7 @@ mirror.
 | [reference/workouts.md](reference/workouts.md)           | the seven workout routes, with bodies and responses |
 | [reference/routines.md](reference/routines.md)           | routines and routine folders, seven routes        |
 | [reference/exercises.md](reference/exercises.md)         | templates and exercise history, four routes       |
+| [reference/pinned-notes.md](reference/pinned-notes.md)   | notes pinned to an exercise, four routes          |
 | [reference/measurements.md](reference/measurements.md)   | body measurements, five routes                    |
 | [reference/user.md](reference/user.md)                   | the account route, and what it does not expose    |
 | [reference/auth.md](reference/auth.md)                   | the personal key, the OAuth flow, scopes and webhooks |
@@ -294,7 +311,7 @@ mirror.
 | [spec-patches.json](spec-patches.json)                   | each correction, with what it asserts and why      |
 
 `scripts/hevy.py` is a dependency-free client handling the header, the paging
-loop and the five responses that are not JSON. Beyond one command per endpoint:
+loop and the responses that are not JSON. Beyond one command per endpoint:
 
 ```bash
 python3 scripts/hevy.py templates --search "bench press"   # no search route exists
@@ -302,5 +319,5 @@ python3 scripts/hevy.py summary --weeks 4 --unit lb       # volume and muscle sp
 python3 scripts/hevy.py workouts --all | jq '.[].title'
 ```
 
-**Every write command refuses to run without `--yes`**, because a create is
-permanent and an update overwrites.
+**Every write command refuses to run without `--yes`.** If one reports that it
+may have been applied, read the resource back before sending it again.

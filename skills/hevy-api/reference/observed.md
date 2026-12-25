@@ -2,18 +2,19 @@
 
 The [upstream spec](../openapi.json) was refreshed from
 [Hevy's OpenAPI document](https://developers.hevy.com/openapi.json) on
-**2026-11-18**. It holds 24 operations, the earlier 22 and two image uploads,
-and eight more patches are redundant. The numbered observations below retain
-their original numbering for links.
+**2026-12-25**. It holds 28 operations: the 22 of August, two image uploads
+added in November and four [pinned-note routes](pinned-notes.md) added in
+December. The numbered observations below retain their original numbering for
+links.
 
-**The spec moved.** The Swagger bundle at `api.hevyapp.com/docs` that served it
-now answers `404`, and that address redirects to `developers.hevy.com/docs`.
-This repository's weekly drift job fetched the bundle on 2026-11-02 and has
-failed since 2026-11-09.
+**The spec moved in November 2026.** The Swagger bundle at
+`api.hevyapp.com/docs` that served it answers `404`, and that address redirects
+to `developers.hevy.com/docs`.
 
-Read checks last ran on **2026-11-18** with `scripts/verify_live.py`. All ten
-write routes were exercised by hand the same day, on test objects created for
-it ([write behaviour](#write-behaviour)).
+Read checks last ran on **2026-12-25** with `scripts/verify_live.py`. The three
+pinned-note writes and both updates that carry notes were exercised by hand the
+same day. The other write routes were last exercised on 2026-11-18
+([write behaviour](#write-behaviour)).
 
 Re-run the check before trusting a row:
 
@@ -45,11 +46,13 @@ header and an OAuth bearer token, so the four patches that added them are gone.
 | 16 | a wrong or missing credential | no `401` documented | **the plain string `InvalidApiKey` as `text/html`** for a key, **JSON** for a bearer token |
 | 17 | a `404` body | JSON, where it is declared at all | **plain text as `text/html` on three routes**, JSON on two |
 | 18 | `POST /v1/exercise_templates`, invalid body | `error` is a string | **an object holding an `issues` array** and a `name` |
-| 19 | four pinned-note operations | absent | **named in Hevy's guides, `404` on the server** |
+| 19 | four pinned-note operations | absent until December 2026 | **served and documented**. Fixed upstream |
 | 20 | `/v1/webhook-subscription` | absent | **served**, allowing `GET`, `POST` and `DELETE` |
 | 21 | a rate-limited request | no `429` declared | **documented outside the spec**: empty body, no `Retry-After` |
 | 22 | `rep_range` on `PUT /v1/routines/{routineId}` | nullable | **`null` is a `400`**. An object of nulls clears it |
 | 23 | errors on the two image routes | no body declared | **JSON for `400`, `404` and `415`, an HTML page for `413`** |
+| 24 | exercise `notes` and `pinned_notes` on an update | partly described | **sending neither erases the notes**, and ids as read are a `400` |
+| 25 | the document itself | invalid OpenAPI in four ways | corrected, because code generators reject it |
 
 ## 1. The superset field is not renamed
 
@@ -90,6 +93,7 @@ patches were removed on 2026-10-27.
 | `/v1/routine_folders` | 10 | 10 |
 | `/v1/body_measurements` | 10 | 10 |
 | `/v1/workouts/events` | 10 | 10 |
+| `/v1/pinned_notes` | 100 | 100 |
 
 Folders previously defaulted to 5. A request without `pageSize` returned
 seven folders on 2026-10-27, confirming that 5 no longer holds. The default
@@ -110,8 +114,8 @@ requested page beside the real `page_count`:
 {"page": 99999, "page_count": 5, "workouts": []}
 ```
 
-All six list routes answered this way on 2026-11-18. On 2026-10-27 they
-answered `404` with `{"error":"Page not found"}`, and the spec still documents
+All seven list routes answered this way on 2026-12-25. On 2026-10-27 the six
+of the time answered `404` with `{"error":"Page not found"}`, and the spec still documents
 `400`. A loop that waits for a `404` now never ends, so stop on `page_count`.
 
 `pageSize=0` returns `200`. `pageSize` above the cap returns `400` with a
@@ -132,8 +136,8 @@ Neither `id` nor `created_at` appears in the spec. An unrecorded field is
 **absent**, not `null`, so `entry["chest_cm"]` raises where the spec implies a
 `null`.
 
-**Strip `id` and `created_at` before sending the entry back to
-`PUT /v1/body_measurements/{date}`.** They are not part of `PutBodyMeasurement`.
+Neither is part of `PutBodyMeasurement`. The update ignores both, so stripping
+them matches the schema and changes nothing on the server.
 
 Note the float: `80.5` went in and `80.50000000000045` came back, because the
 value is stored as a binary float. Round for display rather than assuming what
@@ -240,8 +244,8 @@ A missing or wrong key returns the string `InvalidApiKey` with
 shape beside `{"error": …}`. The spec declares both schemes and no `401`, so
 check the status before parsing the body.
 
-The key `401` was observed 2026-08-22 and re-checked across all 24 routes on
-2026-11-18. The token `401` was observed 2026-11-18 on `/v1/user/info` with an
+The key `401` was observed 2026-08-22 and re-checked across all 28 routes on
+2026-12-25. The token `401` was observed 2026-11-18 on `/v1/user/info` with an
 invalid token. No valid token has been exercised
 ([auth.md](auth.md)).
 
@@ -249,8 +253,8 @@ invalid token. No valid token has been exercised
 `POST /v1/exercise_templates` or `POST /v1/body_measurements` returns the
 validation error even when the key is invalid, so a `400` there does not mean
 the key was accepted. Send a well-formed body and the same request returns
-`401`. The other 22 routes check the key first. Observed 2026-08-24,
-re-checked 2026-11-18.
+`401`. The other 26 routes check the key first. Observed 2026-08-24,
+re-checked 2026-12-25.
 
 ## 17. A 404 body is plain text on three routes
 
@@ -261,10 +265,11 @@ re-checked 2026-11-18.
 | `GET /v1/exercise_templates/{exerciseTemplateId}` | `Exercise template not found` | `text/html` |
 | `GET /v1/routines/{routineId}` | `{"error":"Routine not found"}` | `application/json` |
 | `GET /v1/body_measurements/{date}` | `{"error":"Body measurement not found"}` | `application/json` |
+| `PUT` and `DELETE /v1/pinned_notes/{noteId}` | `{"error":"Pinned note not found"}` | `application/json` |
 | a path the server does not register | an HTML error page | `text/html` |
 
-The spec declares a JSON body on the measurement route and nothing about
-content anywhere else. Nothing upstream warns a caller that three of these
+The spec declares a JSON body on the measurement routes and the routine update,
+and nothing about content anywhere else. Nothing upstream warns a caller that three of these
 throw on `json.loads`, so read the status first and the body as text. Observed
 2026-08-24 and re-checked 2026-11-18, and the corrected spec declares both
 shapes.
@@ -281,32 +286,27 @@ send a string, but the string is itself a JSON document, so neither route gives
 a message you can show a user. Observed 2026-08-24, and with a valid key on
 2026-11-18.
 
-## 19. The guides name routes the API does not serve
+## 19. Pinned notes went live in December 2026
 
-Hevy's [authentication](https://developers.hevy.com/authentication) and
-[rate-limit](https://developers.hevy.com/rate-limits) guides list four
-pinned-note operations that the spec omits:
+Hevy's guides named four pinned-note routes while the server still answered
+`404` on 2026-11-18. The spec gained them between 2026-12-07 and 2026-12-15, and
+on 2026-12-25 all four answered a personal key
+([pinned-notes.md](pinned-notes.md)).
 
-| Operation | Where the guides name it |
-| --------- | ------------------------ |
-| `GET /v1/pinned_notes` | scope `read-exercise` |
-| `POST /v1/pinned_notes` | scope `modify-exercise`, and a limit of 100 per 5 minutes |
-| `PUT /v1/pinned_notes/{noteId}` | scope `modify-exercise` |
-| `DELETE /v1/pinned_notes/{noteId}` | scope `modify-exercise` |
+| Behaviour | Result |
+| --------- | ------ |
+| `POST /v1/pinned_notes` | `201`, the bare note |
+| `PUT /v1/pinned_notes/{noteId}` | `200`, the bare note under the same `id` and `created_at` |
+| the same `PUT` with the note as read | `400`: `id`, `exercise_template_id` and `created_at` are unrecognized |
+| `content` empty, or 10,001 characters long | `400`, naming the limit |
+| an unknown exercise template on the create | `400`, `{"error":"Exercise template not found"}` |
+| `DELETE /v1/pinned_notes/{noteId}`, then again | `204`, then `404` |
+| a note pinned to an exercise a workout uses | absent from that workout's `pinned_notes` |
 
-With a personal key, `GET /v1/pinned_notes` answers `404`. Both paths answer
-`404` to `OPTIONS`, where a registered route lists its methods. Observed
-2026-11-18.
+Observed with one note on a test exercise, deleted afterwards.
 
-Whether a bearer token reaches them is unverified, since no token was
-exercised. `verify_live.py` fails when one starts answering, which is the cue
-to document it.
-
-**That cue fired once already.** The guides named two image routes the same
-way, and both answered `404` to `OPTIONS` when the 2026-11-18 checks began.
-Before those checks ended they were registered and in the spec, so they are
-documented with [workouts](workouts.md#post-v1workoutsworkoutidimages) and
-[measurements](measurements.md#put-v1body_measurementsdateimage).
+**A route in the guides can be days from launch.** The two image routes were
+named the same way and went live during the 2026-11-18 checks.
 
 ## 20. A webhook subscription route the spec omits
 
@@ -320,12 +320,10 @@ carried it.
 | `GET` or `DELETE`, invalid key | `401`, `InvalidApiKey` |
 | `POST`, invalid key, empty body | `400`, the plain text `Invalid request body` |
 
-Observed 2026-11-18. It is the only `DELETE` found under `/v1`, and it removes
-a subscription rather than training data.
+Observed 2026-11-18, and the `Allow` header again on 2026-12-25.
 
-The body `POST` takes and the payload Hevy delivers are unverified. If Hevy
-documents them, it is behind the login at `https://developers.hevy.com/api-key`
-([auth.md](auth.md#personal-webhook)).
+The body `POST` takes is unverified. Hevy describes the payload it delivers on
+its key page ([auth.md](auth.md#personal-webhook)), and none was received here.
 
 ## 21. Rate limits are documented outside the spec
 
@@ -368,6 +366,46 @@ sends its `404` as plain text
 ([17](#17-a-404-body-is-plain-text-on-three-routes)), so one unknown workout
 id has two error shapes. Observed 2026-11-18.
 
+## 24. An update rewrites an exercise's notes
+
+Reads gained `pinned_notes` beside `notes` in December 2026, and the spec
+deprecates `notes`. The spec says that `notes` is ignored when `pinned_notes` is
+sent, and that an empty array removes the notes. Both hold.
+
+It does not say these three things:
+
+- **An exercise sent with neither field loses its notes.** The `PUT` answers
+  `200`.
+- **`pinned_notes` cannot go back as it was read.** Each entry carries `id` and
+  `created_at`, and the `PUT` answers `400` with
+  `Unrecognized key(s) in object: 'id', 'created_at'`.
+- **`null` is a `400`**, "Expected array, received null". `notes` accepts it.
+
+Two notes read back in `notes` as `one`, a blank line, then `two`. Sending that
+string alone stores a single note holding all of it, so a client that knows only
+`notes` merges them.
+
+Observed 2026-12-25 with nine updates each on a test routine and a test workout.
+The create routes were not tested.
+
+The full table is in [objects.md](objects.md#notes-on-an-exercise).
+
+## 25. The published document is not valid OpenAPI
+
+Linted with Redocly 2.99.0 on 2026-12-25, the upstream file broke four rules:
+
+| Upstream | Corrected to |
+| -------- | ------------ |
+| `"type": "enum"` on three schemas | `"type": "string"` |
+| `"required": true` on a schema property | a `required` list on its parent |
+| ten path parameters without a `schema` | a string, or an integer for `folderId` |
+| text beside a `$ref` on two properties | the bare `$ref` |
+
+`openapi-typescript` 7.13.0 crashes on the upstream file, and
+`openapi-python-client` refuses it. With the corrections the first generates
+everything. The second skips four operations: creating and updating a workout,
+over the mixed numbers in the `rpe` enum, and both image uploads.
+
 ## Fields added in the current spec
 
 `UserInfo` now documents `username`, `weight_unit`, `distance_unit` and
@@ -394,7 +432,7 @@ and defaults to `false`, according to the current spec.
 
 `GET /v1/exercise_history/{exerciseTemplateId}` answers `200` and
 `{"exercise_history": []}` for an id that does not exist, while every other
-route taking a path id answers `404`. A typo reads as an exercise you have
+single-item `GET` answers `404`. A typo reads as an exercise you have
 never trained rather than as a wrong id. Check the id against the catalogue
 before reporting an empty history. Observed 2026-08-24.
 
@@ -430,9 +468,11 @@ only to find that id ([recipes.md](recipes.md#finding-an-exercise-by-name)).
 
 ## Write behaviour
 
-All ten write routes were exercised against a real account on **2026-11-18**,
-repeating the 2026-08-23 run and adding the two image routes. The test objects
-have to be removed by hand, the API being unable to delete them.
+The ten write routes of the time were exercised against a real account on
+**2026-11-18**, repeating the 2026-08-23 run and adding the two image routes.
+The test objects have to be removed by hand, the API being unable to delete
+them. The pinned-note routes followed on 2026-12-25
+([19](#19-pinned-notes-went-live-in-december-2026)).
 
 | Behaviour | Result |
 | --------- | ------ |
@@ -447,9 +487,10 @@ have to be removed by hand, the API being unable to delete them.
 | `PUT` with the object just read | **`400`**: the write schemas reject unrecognized keys |
 | `PUT /v1/routines/{routineId}` with `exercises: []` | `400`, "Array must contain at least 1 element(s)" |
 | a set of `-100` kg times `-5` reps, an empty workout title | both accepted: no range validation |
-| an exercise sent with `sets: []` | accepted, and the exercise is missing from the stored workout |
+| an exercise sent with `sets: []` | accepted, and the exercise is missing afterwards. On a workout 2026-11-18, on a routine 2026-12-25 |
 | 151 sets in one exercise | **accepted** on a routine and on a workout ([below](#the-150-set-cap-is-not-enforced)) |
 | several updates to one workout | one `updated` event in the feed, carrying the latest state |
+| an update to an exercise's notes | rewrites them all, under new ids ([24](#24-an-update-rewrites-an-exercises-notes)) |
 
 The folder case was measured twice: every existing folder moved from its index
 to the next, relative order intact, with the new folder at 0. No folder update
@@ -467,10 +508,9 @@ write schemas reject undeclared keys:
 {"error":"Unrecognized key(s) in object: 'index'. Unrecognized key(s) in object: 'index', 'title'. Unrecognized key(s) in object: 'media'"}
 ```
 
-Strip `index` from every set, `index` and `title` from every exercise and
-`media` from a workout, and the same `PUT` returns `200`. A routine also needs
-its null rep ranges dropped
-([22](#22-a-routine-update-refuses-the-null-it-returns)).
+[recipes.md](recipes.md#editing-without-losing-data) lists what to change before
+the same `PUT` returns `200`. The client does it with `--as-body`, checked on
+2026-12-25 by writing a workout and a routine back unchanged.
 
 **`PUT /v1/body_measurements/{date}` is the exception.** With `id`,
 `created_at`, `date`, `picture_url` or an invented key in the body it answered
@@ -512,7 +552,7 @@ route, to learn whether an exercise still exists.
 
 `OPTIONS` makes the server enumerate its registered methods in the `Allow`
 header, settling the question more firmly than probing. Checked 2026-08-23 and
-again on 2026-11-18:
+again on 2026-12-25:
 
 | Route | Allow |
 | ----- | ----- |
@@ -520,16 +560,15 @@ again on 2026-11-18:
 | `/v1/workouts/{workoutId}`, `/v1/routines/{routineId}`, `/v1/body_measurements/{date}` | `GET,HEAD,PUT` |
 | `/v1/routine_folders/{folderId}`, `/v1/exercise_templates/{exerciseTemplateId}` | `GET,HEAD` |
 
-No `DELETE` and no `PATCH` is registered on any resource, and folders and
+No `DELETE` and no `PATCH` is registered on any of these, and folders and
 exercise templates cannot even be updated. Method overrides
 (`X-HTTP-Method-Override`, `?_method=DELETE`) and guessed paths (`/delete` and
 `/archive` suffixes, `/v2/`, `/v1/me`, `/v1/account`, `/v1/routines/count`) all
-returned `404` on 2026-08-23. `verify_live.py` re-checks the `Allow` headers.
+returned `404` on 2026-08-23. `verify_live.py` re-checks every row above.
 
-The one `DELETE` under `/v1` removes a webhook subscription
-([20](#20-a-webhook-subscription-route-the-spec-omits)). The guides also name a
-`DELETE` for pinned notes, which the server does not register
-([19](#19-the-guides-name-routes-the-api-does-not-serve)).
+Two `DELETE` routes exist under `/v1`, and neither removes training data. One
+deletes [a pinned note](pinned-notes.md), the other a webhook subscription
+([20](#20-a-webhook-subscription-route-the-spec-omits)).
 
 Emptying is no back door either: a routine must keep at least one exercise.
 
@@ -578,8 +617,15 @@ problem rather than something to retry, not as impossible.
 - **Anything behind a bearer token.** No OAuth app was created, so the flow,
   the scopes and the app webhook in [auth.md](auth.md) rest on Hevy's guide
   alone.
-- **The personal webhook.** The body `POST /v1/webhook-subscription` takes and
-  the payload it delivers.
+- **The personal webhook.** The body `POST /v1/webhook-subscription` takes. The
+  payload is Hevy's description, not a received request.
+- **Notes on a create.** Whether `POST /v1/workouts` and `POST /v1/routines`
+  treat the two note fields as the updates do
+  ([24](#24-an-update-rewrites-an-exercises-notes)).
+- **Whether an update without `is_private` publishes a private workout.** The
+  spec defaults it to `false`, and no read returns it.
+- **Whether a workout keeps its `routine_id` through an update.** No write body
+  carries the field, and the workout tested had none.
 - **The `429` body.** Documented as empty with no `Retry-After`, and unobserved.
 - **A `null` rep range on the routine create.** Only the update was sent one
   ([22](#22-a-routine-update-refuses-the-null-it-returns)).
