@@ -4,13 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Lets the drift job run on demand, instead of waiting for Monday.
   workflow_dispatch:
-  schedule:
-    # Weekly, so a change to Hevy's spec surfaces as a failing job rather than
-    # as a wrong answer in somebody's editor. GitHub pauses schedules after 60
-    # days without repository activity; a push resumes them.
-    - cron: "17 6 * * 1"
 
 # The jobs only read the repository.
 permissions:
@@ -22,6 +16,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
@@ -44,6 +40,8 @@ jobs:
         python: ["3.11", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
@@ -51,28 +49,21 @@ jobs:
       - name: Run the offline client tests
         run: python3 -m unittest discover -s tests
 
-  upstream-drift:
-    # Scheduled or started by hand: it reaches the network, so it must not
-    # gate a pull request.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+  spec:
+    # Code generators reject Hevy's own document, so this proves ours is valid.
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      SPEC: skills/hevy-api/openapi.corrected.json
+      REDOCLY_TELEMETRY: "off"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.15"
-          check-latest: true
-      - name: Re-pin upstream and re-apply every correction
-        run: python3 scripts/build_corrected_spec.py --fetch
-      - name: Check coverage against the fetched API
-        run: python3 scripts/check_coverage.py
-      - name: Report what moved
-        if: always()
-        run: |
-          if ! git diff --quiet -- skills/hevy-api/openapi.json skills/hevy-api/openapi.corrected.json; then
-            echo "::warning::Hevy's OpenAPI document changed. Review the diff."
-            git diff -- skills/hevy-api/openapi.json skills/hevy-api/openapi.corrected.json
-            exit 1
-          fi
-          echo "No specification diff in this checkout."
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Lint the corrected spec against the OpenAPI rules
+        run: npx --yes @redocly/cli@2.99.0 lint "$SPEC" --extends=spec
+      - name: Generate TypeScript types from it
+        run: npx --yes openapi-typescript@7.13.0 "$SPEC" -o "$RUNNER_TEMP/hevy.d.ts"

@@ -1,0 +1,83 @@
+name: upstream-drift
+
+# Apart from the checks, because a change at Hevy says nothing about this
+# repository's own state and must not turn its badge red.
+on:
+  workflow_dispatch:
+  schedule:
+    # GitHub pauses schedules after 60 days without repository activity. A push
+    # resumes them.
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency: upstream-drift
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+          check-latest: true
+      - name: Re-pin upstream and report what moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          specs=(skills/hevy-api/openapi.json skills/hevy-api/openapi.corrected.json)
+          moved=0
+          status=0
+          python3 scripts/build_corrected_spec.py --fetch > "$RUNNER_TEMP/build.txt" 2>&1 || status=$?
+          if [ "$status" = 2 ]; then
+            # Unreachable is no finding about the document, so no issue.
+            cat "$RUNNER_TEMP/build.txt"
+            exit 1
+          fi
+          [ "$status" = 0 ] || moved=1
+          python3 scripts/check_coverage.py > "$RUNNER_TEMP/coverage.txt" 2>&1 || moved=1
+          git diff --quiet -- "${specs[@]}" || moved=1
+
+          gh label create upstream-drift --force --color D93F0B \
+            --description "Hevy's OpenAPI document changed"
+          open=$(gh issue list --state open --label upstream-drift --json number --jq '.[0].number // empty')
+
+          if [ "$moved" = 0 ]; then
+            echo "Hevy serves the document pinned here." | tee -a "$GITHUB_STEP_SUMMARY"
+            if [ -n "$open" ]; then
+              gh issue close "$open" --comment "The pinned document matches Hevy's again: $RUN_URL"
+            fi
+            exit 0
+          fi
+
+          {
+            echo "The weekly check found a difference between Hevy's OpenAPI document and the one pinned here."
+            echo "Re-pin it with \`python3 scripts/build_corrected_spec.py --fetch\` and follow AGENTS.md."
+            echo
+            echo "Run: $RUN_URL"
+            echo
+            echo '````text'
+            grep -v '\[ok\]' "$RUNNER_TEMP/build.txt" || true
+            grep -E ' NO( |$)|operation' "$RUNNER_TEMP/coverage.txt" || true
+            git diff --stat -- "${specs[@]}"
+            echo
+            git diff -- skills/hevy-api/openapi.json | head -c 40000
+            echo
+            echo '````'
+          } > "$RUNNER_TEMP/report.md"
+          cat "$RUNNER_TEMP/report.md" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -n "$open" ]; then
+            echo "Issue #$open is already open."
+          else
+            gh issue create --title "Hevy's OpenAPI document changed" \
+              --label upstream-drift --body-file "$RUNNER_TEMP/report.md"
+          fi
